@@ -21,7 +21,7 @@ mk="$@"
 cat <<'EOF' > Makefile
 %.x: V = pattern
 
-all: a.x b.x c.o chain1.z
+all: a.x b.x c.o chain1.z better.w
 
 a.x: .KATI_IMPLICIT_OUTPUTS = $@.side $(V)-$*.side
 a.x: .KATI_VALIDATIONS = $@.check
@@ -44,6 +44,17 @@ chain3.y: .KATI_IMPLICIT_OUTPUTS = chain3.side
 	touch $@ $*2.side
 %.y:
 	touch $@ $*.side
+
+# The last rule is used only because of an implicit output of a later target,
+# so the other variables must also be from that one.
+better.w: .KATI_IMPLICIT_OUTPUTS = $<.extra
+z.y: .KATI_IMPLICIT_OUTPUTS = z.side
+%.w: fallback
+	touch $@ $<.extra
+%.w: z.side
+	touch $@ $<.extra
+fallback:
+	touch $@
 
 # Nothing can build it, so this has no effect.
 unknown: .KATI_VALIDATIONS = a.x.check
@@ -73,5 +84,6 @@ if [ -e ninja.sh ]; then
   check 'chain1.z | chain1.side: rule[0-9]* chain2.side'
   check 'chain2.z | chain2.side: rule[0-9]* chain3.side'
   check 'chain3.y | chain3.side: rule[0-9]*'
+  check 'better.w | z.side.extra: rule[0-9]* z.side'
   ./ninja.sh -j1 -w dupbuild=err ${targets}
 fi
