@@ -36,6 +36,7 @@
 #include "file.h"
 #include "file_cache.h"
 #include "fileutil.h"
+#include "func.h"
 #include "parser.h"
 #include "rule.h"
 #include "stats.h"
@@ -281,6 +282,19 @@ Var* Evaluator::EvalRHS(Symbol lhs,
       result = new SimpleVar(origin, current_frame, loc_, this, rhs_v);
       break;
     }
+    case AssignOp::SHELL_EQ: {
+      // The command is run now, but its output is expanded only when used.
+      prev = PeekVarInCurrentScope(lhs);
+      if (avoid_io_)
+        Error("*** `!=' in a recipe is not supported in Ninja mode.");
+      std::string output;
+      EvalShell(rhs_v, this, &output);
+      orig_rhs = Intern(output).str();
+      Loc mutable_loc(loc_);
+      rhs_v = ParseExpr(&mutable_loc, orig_rhs, ParseExprOpt::DEFINE);
+      result = new RecursiveVar(rhs_v, origin, current_frame, loc_, orig_rhs);
+      break;
+    }
     case AssignOp::EQ:
       prev = PeekVarInCurrentScope(lhs);
       result = new RecursiveVar(rhs_v, origin, current_frame, loc_, orig_rhs);
@@ -339,6 +353,8 @@ void Evaluator::EvalAssign(const AssignStmt* stmt) {
   Symbol lhs = stmt->GetLhsSymbol(this);
   if (lhs.empty())
     Error("*** empty variable name.");
+  if (stmt->IsExport())
+    Export(lhs.str(), true);
 
   if (lhs == kKatiReadonlySym) {
     std::string rhs;
@@ -434,13 +450,11 @@ void Evaluator::MarkVarsReadonly(Value* vars_list) {
 
 void Evaluator::EvalRuleSpecificAssign(const std::vector<Symbol>& targets,
                                        const RuleStmt* stmt,
-                                       const std::string_view& after_targets,
-                                       size_t separator_pos) {
-  std::string_view var_name;
-  std::string_view rhs_string;
-  AssignOp assign_op;
-  ParseAssignStatement(after_targets, separator_pos, &var_name, &rhs_string,
-                       &assign_op);
+                                       std::string_view var_name,
+                                       AssignOp assign_op,
+                                       std::string_view rhs_string) {
+  if (var_name.empty())
+    Error("*** empty variable name.");
   Symbol var_sym = Intern(var_name);
   // Keep the value, as it may only be in a temporary string.
   rhs_string = Intern(rhs_string).str();
@@ -469,22 +483,19 @@ void Evaluator::EvalRuleSpecificAssign(const std::vector<Symbol>& targets,
     Value* rhs;
     std::string_view orig_rhs;
     if (rhs_string.empty()) {
-      rhs = stmt->rhs;
+      rhs = stmt->rhs ? stmt->rhs : Value::NewLiteral("");
       orig_rhs = stmt->orig_rhs;
-    } else if (stmt->rhs) {
-      std::string_view sep(stmt->sep == RuleStmt::SEP_SEMICOLON ? " ; "
-                                                                : " = ");
-      rhs = Value::NewExpr(loc_, Value::NewLiteral(rhs_string),
-                           Value::NewLiteral(sep), stmt->rhs);
     } else {
-      rhs = Value::NewLiteral(rhs_string);
-    }
-    if (!rhs_string.empty()) {
       // The value comes from an expanded variable, so there's no original text.
+      Loc mutable_loc(loc_);
       orig_rhs = rhs_string;
+      rhs = ParseExpr(&mutable_loc, rhs_string, ParseExprOpt::DEFINE);
+      if (stmt->rhs) {
+        rhs = Value::NewExpr(loc_, rhs, Value::NewLiteral(" ; "), stmt->rhs);
+      }
     }
 
-    if (is_pattern && op == AssignOp::COLON_EQ) {
+    if (is_pattern && (op == AssignOp::COLON_EQ || op == AssignOp::SHELL_EQ)) {
       // The other variables of the pattern aren't visible yet.
       rhs = Value::NewLiteral(Intern(rhs->Eval(this)).str());
     }
@@ -558,24 +569,25 @@ void Evaluator::EvalRule(const RuleStmt* stmt) {
   }
 
   // Figure out if this is a rule-specific variable assignment.
-  // It is an assignment when either after_targets contains an assignment token
-  // or separator is an assignment token, but only if there is no ';' before the
-  // first assignment token.
-  size_t separator_pos = after_targets.find_first_of("=;");
-  char separator = '\0';
-  if (separator_pos != std::string::npos) {
-    separator = after_targets[separator_pos];
-  } else if (separator_pos == std::string::npos &&
-             (stmt->sep == RuleStmt::SEP_EQ ||
-              stmt->sep == RuleStmt::SEP_FINALEQ)) {
-    separator_pos = after_targets.size();
-    separator = '=';
+  if (stmt->sep == RuleStmt::SEP_EQ || stmt->sep == RuleStmt::SEP_FINALEQ) {
+    EvalRuleSpecificAssign(targets, stmt, TrimSpace(after_targets), stmt->op,
+                           "");
+    return;
   }
 
-  // If variable name is not empty, we have rule- or target-specific
-  // variable assignment.
-  if (separator == '=' && separator_pos) {
-    EvalRuleSpecificAssign(targets, stmt, after_targets, separator_pos);
+  // Like in GNU make, the assignment token can come from a variable only
+  // together with the colon, if there is no ';' before it. Otherwise it's just
+  // a part of the prerequisites.
+  size_t separator_pos =
+      after_targets.find_first_of(stmt->has_colon ? ";" : "=;");
+  if (separator_pos != std::string::npos && separator_pos &&
+      after_targets[separator_pos] == '=') {
+    std::string_view var_name;
+    std::string_view rhs_string;
+    AssignOp op;
+    ParseAssignStatement(after_targets, separator_pos, &var_name, &rhs_string,
+                         &op);
+    EvalRuleSpecificAssign(targets, stmt, var_name, op, rhs_string);
     return;
   }
 
@@ -743,29 +755,20 @@ void Evaluator::EvalExport(const ExportStmt* stmt) {
   loc_ = stmt->loc();
   last_rule_ = NULL;
 
-  const std::string&& exports = stmt->expr->Eval(this);
-  for (std::string_view tok : WordScanner(exports)) {
-    size_t equal_index = tok.find('=');
-    std::string_view lhs;
-    if (equal_index == std::string::npos) {
-      lhs = tok;
-    } else if (equal_index == 0 ||
-               (equal_index == 1 &&
-                (tok[0] == ':' || tok[0] == '?' || tok[0] == '+')) ||
-               tok.substr(0, 3) == "::=") {
-      // Do not export tokens after an assignment.
-      break;
-    } else {
-      std::string_view rhs;
-      AssignOp op;
-      ParseAssignStatement(tok, equal_index, &lhs, &rhs, &op);
-    }
-    Symbol sym = Intern(lhs);
-    exports_[sym] = stmt->is_export;
+  Export(stmt->expr->Eval(this), stmt->is_export);
+}
+
+void Evaluator::Export(std::string_view names, bool is_export) {
+  for (std::string_view name : WordScanner(names)) {
+    // This can only come from an expanded variable, and it can't be a name.
+    if (name.find('=') != std::string::npos)
+      continue;
+    Symbol sym = Intern(name);
+    exports_[sym] = is_export;
 
     if (export_message_) {
       const char* prefix = "";
-      if (!stmt->is_export) {
+      if (!is_export) {
         prefix = "un";
       }
 

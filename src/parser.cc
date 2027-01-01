@@ -181,8 +181,10 @@ class Parser {
 
   void ParseRule(std::string_view line, size_t sep) {
     if (current_directive_ != AssignDirective::NONE) {
-      if (IsInExport())
+      if (IsInExport()) {
+        CreateExport(line, true);
         return;
+      }
       if (sep != std::string::npos) {
         sep += orig_line_with_directives_.size() - line.size();
       }
@@ -201,6 +203,7 @@ class Parser {
 
     RuleStmt* rule_stmt = new RuleStmt();
     rule_stmt->set_loc(loc_);
+    rule_stmt->has_colon = sep != std::string::npos;
 
     size_t found = FindTwoOutsideParen(line.substr(sep + 1), '=', ';');
     Loc mutable_loc(loc_);
@@ -208,16 +211,20 @@ class Parser {
       found += sep + 1;
       std::string_view lhs = TrimSpace(line.substr(0, found));
       std::string_view var_name;
-      if (line[found] == '=' && sep != std::string::npos)
+      if (line[found] == '=') {
+        if (line[sep + 1] == ':')  // A double-colon rule
+          sep++;
         var_name = ParseModifiers(line, sep + 1, found, rule_stmt);
-      if (rule_stmt->is_override || rule_stmt->is_export ||
-          rule_stmt->is_private) {
-        // Leave out the modifiers.
+      }
+      if (!CheckVarName(var_name)) {
+        delete rule_stmt;
+        return;
+      }
+      if (line[found] == '=') {
+        // Leave out the modifiers and the operator.
         rule_stmt->lhs = Value::NewExpr(
             loc_, ParseExpr(&mutable_loc, line.substr(0, sep + 1)),
-            Value::NewLiteral(" "),
-            ParseExpr(&mutable_loc,
-                      lhs.substr(var_name.data() - line.data())));
+            Value::NewLiteral(" "), ParseExpr(&mutable_loc, var_name));
       } else {
         rule_stmt->lhs = ParseExpr(&mutable_loc, lhs);
       }
@@ -256,9 +263,9 @@ class Parser {
     return true;
   }
 
-  // Finds the modifiers in a target-specific assignment, between |begin| and
-  // the `=' at |equal|. Like in GNU make, they can't come from a variable.
-  // Returns the rest of the name.
+  // Finds the modifiers and the operator in a target-specific assignment,
+  // between |begin| and the `=' at |equal|. Like in GNU make, they can't come
+  // from a variable. Returns the rest of the name.
   static std::string_view ParseModifiers(std::string_view line,
                                          size_t begin,
                                          size_t equal,
@@ -267,8 +274,8 @@ class Parser {
     if (begin == equal)
       return name;
     std::string_view rhs;
-    AssignOp op;
-    ParseAssignStatement(line.substr(begin), equal - begin, &name, &rhs, &op);
+    ParseAssignStatement(line.substr(begin), equal - begin, &name, &rhs,
+                         &stmt->op);
     while (true) {
       if (ConsumeModifier("override", &name))
         stmt->is_override = true;
@@ -281,6 +288,14 @@ class Parser {
     }
   }
 
+  // Only literal spaces are invalid, expanded ones are OK.
+  bool CheckVarName(std::string_view name) {
+    if (FindTwoOutsideParen(name, ' ', '\t') == std::string::npos)
+      return true;
+    Error("*** invalid variable name '" + std::string(name) + "'.");
+    return false;
+  }
+
   void ParseAssign(std::string_view line, size_t separator_pos) {
     if (separator_pos == 0) {
       Error("*** empty variable name ***");
@@ -291,11 +306,9 @@ class Parser {
     AssignOp op;
     ParseAssignStatement(line, separator_pos, &lhs, &rhs, &op);
 
-    // Only literal spaces are invalid, expanded ones are OK. `export' accepts a list of names.
-    if (!IsInExport() && FindTwoOutsideParen(lhs, ' ', '\t') != std::string::npos) {
-      Error("*** invalid variable name '" + std::string(lhs) + "'.");
+    // `export' accepts a list of names.
+    if (!IsInExport() && !CheckVarName(lhs))
       return;
-    }
 
     // If rhs starts with '$=', this is 'final assignment',
     // e.g., a combination of the assignment and
@@ -339,7 +352,7 @@ class Parser {
     } else if (sep != std::string::npos) {
       std::string_view rest;
       ParseAssignStatement(line, sep, &line, &rest, &define_op_);
-      if (!line.empty() && (line.back() == ':' || line.back() == '!')) {
+      if (!line.empty() && line.back() == ':') {
         Error("*** unsupported assignment operator in `define' directive.");
       }
       if (!rest.empty()) {
@@ -534,9 +547,6 @@ class Parser {
          static_cast<int>(AssignDirective::OVERRIDE)));
     if (HandleDirective(line, assign_directives_))
       return;
-    if (IsInExport()) {
-      CreateExport(line, true);
-    }
     ParseRuleOrAssign(line);
   }
 
@@ -546,7 +556,7 @@ class Parser {
          static_cast<int>(AssignDirective::EXPORT)));
     if (HandleDirective(line, assign_directives_))
       return;
-    CreateExport(line, true);
+    // The assignment also exports it.
     ParseRuleOrAssign(line);
   }
 
@@ -705,6 +715,10 @@ void ParseAssignStatement(std::string_view line,
     case '?':
       lhs_end--;
       *op = AssignOp::QUESTION_EQ;
+      break;
+    case '!':
+      lhs_end--;
+      *op = AssignOp::SHELL_EQ;
       break;
   }
   *lhs = TrimSpace(line.substr(0, lhs_end));
