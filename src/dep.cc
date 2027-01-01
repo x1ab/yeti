@@ -531,49 +531,191 @@ class DepBuilder {
     return nullptr;
   }
 
-  bool CanPickImplicitRule(const Rule* rule,
-                           Symbol output,
-                           DepNode* n,
-                           std::shared_ptr<Rule>* out_rule) {
-    Symbol matched;
-    for (Symbol output_pattern : rule->output_patterns) {
-      Pattern pat(output_pattern.str());
-      if (pat.Match(output.str())) {
-        bool ok = true;
-        for (Symbol input : rule->inputs) {
+  // Implicit rule search
+  //
+  // Finds the pattern or suffix rule to make a target with, in two passes:
+  // first accepting only rules whose prerequisites exist (or are targets of
+  // explicit rules), then also those whose missing prerequisites can be made by
+  // further implicit rules (i.e. chaining). The search itself has no effect on
+  // the dependency graph: the rules selected for the chained prerequisites are
+  // recorded in chained_rules_, to be used when BuildPlan() gets to them.
+
+  struct ImplicitRuleMatch {
+    std::shared_ptr<Rule> suffix_rule;
+    // For pattern rules:
+    const Rule* pattern_rule = nullptr;
+    Symbol output_pattern;
+  };
+
+  // An implicit rule being tried, for a target that needs chaining.
+  struct ChainLink {
+    Symbol target;
+    const Rule* rule;
+  };
+
+  bool FindImplicitRule(Symbol output, ImplicitRuleMatch* match) {
+    auto found = chained_rules_.find(output);
+    if (found != chained_rules_.end()) {
+      *match = found->second;
+      return true;
+    }
+    if (TryImplicitRules(output, false, match))
+      return true;
+    if (phony_.exists(output))
+      return false;
+    unchainable_.clear();
+    return TryImplicitRules(output, true, match);
+  }
+
+  // Whether a missing prerequisite can be made by implicit rules.
+  bool CanChain(Symbol target) {
+    if (chained_rules_.find(target) != chained_rules_.end())
+      return true;
+    if (unchainable_.find(target) != unchainable_.end())
+      return false;
+    ImplicitRuleMatch match;
+    if (!TryImplicitRules(target, false, &match) &&
+        !TryImplicitRules(target, true, &match)) {
+      unchainable_.insert(target);
+      return false;
+    }
+    chained_rules_.emplace(target, match);
+    // This may have been what the failed ones were missing.
+    unchainable_.clear();
+    return true;
+  }
+
+  bool TryImplicitRules(Symbol output,
+                        bool chaining,
+                        ImplicitRuleMatch* match) {
+    std::vector<const Rule*> irules;
+    implicit_rules_->Get(output.str(), &irules);
+    const std::vector<std::shared_ptr<Rule>>* srules = LookupSuffixRules(output);
+
+    bool has_specific_rule = chaining && (srules || HasSpecificRule(irules));
+    for (auto iter = irules.rbegin(); iter != irules.rend(); ++iter) {
+      for (Symbol output_pattern : (*iter)->output_patterns) {
+        Pattern pat(output_pattern.str());
+        if (!pat.Match(output.str()) ||
+            !IsUsableInChain(*iter, output_pattern, chaining,
+                             has_specific_rule)) {
+          continue;
+        }
+        std::vector<Symbol> inputs;
+        for (Symbol input : (*iter)->inputs) {
           std::string buf;
           pat.AppendSubst(output.str(), input.str(), &buf);
-          if (!Exists(Intern(buf))) {
-            ok = false;
-            break;
-          }
+          inputs.push_back(Intern(buf));
         }
-
-        if (ok) {
-          matched = output_pattern;
-          break;
+        if (AreInputsAvailable(output, *iter, inputs, chaining)) {
+          match->pattern_rule = *iter;
+          match->output_pattern = output_pattern;
+          return true;
         }
       }
     }
-    if (!matched.IsValid())
-      return false;
 
-    *out_rule = std::make_shared<Rule>(*rule);
-    if ((*out_rule)->output_patterns.size() > 1) {
+    if (!srules)
+      return false;
+    for (const std::shared_ptr<Rule>& irule : *srules) {
+      CHECK(irule->inputs.size() == 1);
+      if (AreInputsAvailable(output, irule.get(),
+                             {ReplaceSuffix(output, irule->inputs[0])},
+                             chaining)) {
+        match->suffix_rule = irule;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  bool AreInputsAvailable(Symbol output,
+                          const Rule* rule,
+                          const std::vector<Symbol>& inputs,
+                          bool chaining) {
+    if (chaining) {
+      // A rule can only be used once in a chain.
+      for (const ChainLink& link : chain_) {
+        if (link.rule == rule)
+          return false;
+      }
+      chain_.push_back({output, rule});
+    }
+    bool ok = true;
+    for (Symbol input : inputs) {
+      if (IsInChain(input) ||
+          !(Exists(input) || (chaining && CanChain(input)))) {
+        ok = false;
+        break;
+      }
+    }
+    if (chaining)
+      chain_.pop_back();
+    return ok;
+  }
+
+  bool IsInChain(Symbol target) const {
+    for (const ChainLink& link : chain_) {
+      if (link.target == target)
+        return true;
+    }
+    return false;
+  }
+
+  // Extra restrictions for pattern rules when chaining (as in GNU make). Those
+  // used without chaining, for a target that isn't chained either, have none.
+  bool IsUsableInChain(const Rule* rule,
+                       Symbol output_pattern,
+                       bool chaining,
+                       bool has_specific_rule) const {
+    bool is_chained = !chain_.empty();
+    if (!chaining && !is_chained)
+      return true;
+    // Can't make anything.
+    if (rule->cmds.empty())
+      return false;
+    // The prerequisites of a terminal rule (`%::') must exist.
+    if (rule->is_double_colon)
+      return !chaining;
+    // Other match-anything rules can't make intermediate files, or anything
+    // that a more specific rule also matches.
+    return output_pattern.str() != "%" || !(is_chained || has_specific_rule);
+  }
+
+  // Whether any of the RULES (all matching the same target) is not match-anything.
+  static bool HasSpecificRule(const std::vector<const Rule*>& rules) {
+    return std::any_of(rules.begin(), rules.end(), [](const Rule* rule) {
+      return rule->output_patterns[0].str() != "%";
+    });
+  }
+
+  const std::vector<std::shared_ptr<Rule>>* LookupSuffixRules(Symbol output) {
+    std::string_view output_suffix = GetExt(output.str());
+    if (output_suffix.empty() || output_suffix.front() != '.')
+      return nullptr;
+    auto found = suffix_rules_.find(output_suffix.substr(1));
+    return found == suffix_rules_.end() ? nullptr : &found->second;
+  }
+
+  // Makes a rule for OUTPUT (i.e. N) from a matching pattern rule.
+  std::shared_ptr<Rule> ApplyPatternRule(const ImplicitRuleMatch& match,
+                                         Symbol output,
+                                         DepNode* n) {
+    auto rule = std::make_shared<Rule>(*match.pattern_rule);
+    if (rule->output_patterns.size() > 1) {
       // We should mark all other output patterns as used.
-      Pattern pat(matched.str());
+      Pattern pat(match.output_pattern.str());
       for (Symbol output_pattern : rule->output_patterns) {
-        if (output_pattern == matched)
+        if (output_pattern == match.output_pattern)
           continue;
         std::string buf;
         pat.AppendSubst(output.str(), output_pattern.str(), &buf);
         done_[Intern(buf)] = n;
       }
-      (*out_rule)->output_patterns.clear();
-      (*out_rule)->output_patterns.push_back(matched);
+      rule->output_patterns.clear();
+      rule->output_patterns.push_back(match.output_pattern);
     }
-
-    return true;
+    return rule;
   }
 
   Vars* MergeImplicitRuleVars(Symbol output, Vars* vars) {
@@ -607,47 +749,23 @@ class DepBuilder {
       return true;
     }
 
-    std::vector<const Rule*> irules;
-    implicit_rules_->Get(output.str(), &irules);
-    for (auto iter = irules.rbegin(); iter != irules.rend(); ++iter) {
-      if (!CanPickImplicitRule(*iter, output, n, pattern_rule))
-        continue;
-      if (rule_merger) {
-        return true;
-      }
-      CHECK((*pattern_rule)->output_patterns.size() == 1);
-      vars = MergeImplicitRuleVars((*pattern_rule)->output_patterns[0], vars);
-      *out_var = vars;
-      return true;
-    }
-
-    std::string_view output_suffix = GetExt(output.str());
-    if (output_suffix.empty() || output_suffix.front() != '.')
-      return rule_merger != nullptr;
-    output_suffix = output_suffix.substr(1);
-
-    SuffixRuleMap::const_iterator found = suffix_rules_.find(output_suffix);
-    if (found == suffix_rules_.end())
+    ImplicitRuleMatch match;
+    if (!FindImplicitRule(output, &match))
       return rule_merger != nullptr;
 
-    for (const std::shared_ptr<Rule>& irule : found->second) {
-      CHECK(irule->inputs.size() == 1);
-      Symbol input = ReplaceSuffix(output, irule->inputs[0]);
-      if (!Exists(input))
-        continue;
-
-      *pattern_rule = irule;
-      if (rule_merger != nullptr)
-        return true;
-      if (vars) {
-        CHECK(irule->outputs.size() == 1);
-        vars = MergeImplicitRuleVars(irule->outputs[0], vars);
-        *out_var = vars;
+    if (match.suffix_rule) {
+      *pattern_rule = match.suffix_rule;
+      if (rule_merger == nullptr && vars) {
+        CHECK(match.suffix_rule->outputs.size() == 1);
+        *out_var = MergeImplicitRuleVars(match.suffix_rule->outputs[0], vars);
       }
       return true;
     }
 
-    return rule_merger != nullptr;
+    *pattern_rule = ApplyPatternRule(match, output, n);
+    if (rule_merger == nullptr)
+      *out_var = MergeImplicitRuleVars(match.output_pattern, vars);
+    return true;
   }
 
   DepNode* BuildPlan(Symbol output, Symbol needed_by UNUSED) {
@@ -912,6 +1030,13 @@ class DepBuilder {
                              std::vector<std::shared_ptr<Rule>>>
       SuffixRuleMap;
   SuffixRuleMap suffix_rules_;
+
+  // State of the implicit rule search:
+  std::vector<ChainLink> chain_;
+  // Missing files that can be made by implicit rules, and how.
+  std::unordered_map<Symbol, ImplicitRuleMatch> chained_rules_;
+  // Missing files already found not to be (reset for each searched target).
+  std::unordered_set<Symbol> unchainable_;
 
   Symbol first_rule_;
   std::unordered_map<Symbol, DepNode*> done_;
