@@ -252,6 +252,25 @@ class Parser {
   }
 
   void ParseDefine(std::string_view line, std::string_view) {
+    // An optional assignment operator can follow the name (GNU make 3.82+).
+    define_op_ = AssignOp::EQ;
+    size_t sep = FindOutsideParen(line, '=');
+    if (sep == 0) {
+      line = std::string_view();
+    } else if (sep != std::string::npos) {
+      std::string_view rest;
+      ParseAssignStatement(line, sep, &line, &rest, &define_op_);
+      if (define_op_ == AssignOp::COLON_EQ && !line.empty() &&
+          line.back() == ':') {  // `::=' is the same as `:='
+        line = TrimRightSpace(line.substr(0, line.size() - 1));
+      }
+      if (!line.empty() && (line.back() == ':' || line.back() == '!')) {
+        Error("*** unsupported assignment operator in `define' directive.");
+      }
+      if (!rest.empty()) {
+        WARN_LOC(loc_, "extraneous text after `define' directive");
+      }
+    }
     if (line.empty()) {
       Error("*** empty variable name.");
       return;
@@ -292,7 +311,7 @@ class Parser {
       rhs = buf_.substr(define_start_, l_ - define_start_ - 1);
     stmt->rhs = ParseExpr(&mutable_loc, rhs, ParseExprOpt::DEFINE);
     stmt->orig_rhs = rhs;
-    stmt->op = AssignOp::EQ;
+    stmt->op = define_op_;
     stmt->directive = current_directive_;
     out_stmts_->push_back(stmt);
     define_name_ = std::string_view();
@@ -506,6 +525,7 @@ class Parser {
   std::vector<Stmt*>* out_stmts_;
 
   std::string_view define_name_;
+  AssignOp define_op_ = AssignOp::EQ;
   int num_define_nest_ = 0;
   size_t define_start_;
   int define_start_line_;
