@@ -1,14 +1,21 @@
-MAKEVER:=$(shell make --version | grep "Make [0-9]" | sed -E 's/.*Make ([0-9]).*/\1/')
+# A literal space is invalid in a variable name (see err_var_with_space.mk), but
+# an expanded one is OK.
 
-ifeq ($(MAKEVER),4)
-# A variable name with space is invalid on GNU make 4.
-all:
-	echo PASS
-else
 varname_with_ws:=hello, world!
 $(varname_with_ws):=PASS
-foo bar = PASS2
-all:
+
+space := $(subst x,,x x)
+foo$(space)bar = PASS2
+override foo$(space)override := PASS3
+$(subst x,foo subst,x) := PASS4
+
+define foo define
+PASS5
+endef
+
+test:
 	echo $(hello, world!)
 	echo $(foo bar)
-endif
+	echo $(foo override)
+	echo $(foo subst)
+	echo $(foo define)

@@ -220,6 +220,12 @@ class Parser {
     AssignOp op;
     ParseAssignStatement(line, separator_pos, &lhs, &rhs, &op);
 
+    // Only literal spaces are invalid, expanded ones are OK. `export' accepts a list of names.
+    if (!IsInExport() && FindTwoOutsideParen(lhs, ' ', '\t') != std::string::npos) {
+      Error("*** invalid variable name '" + std::string(lhs) + "'.");
+      return;
+    }
+
     // If rhs starts with '$=', this is 'final assignment',
     // e.g., a combination of the assignment and
     //  .KATI_READONLY := <lhs>
