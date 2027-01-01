@@ -1017,14 +1017,25 @@ void Evaluator::SetEvaluatingCommand(bool evaluating_command) {
   is_evaluating_command_ = evaluating_command;
 }
 
+bool Evaluator::IsExportExpanded(Symbol name) const {
+  const RecursiveVar* var =
+      dynamic_cast<const RecursiveVar*>(name.PeekGlobalVar());
+  return var && !var->v_->IsLiteral();
+}
+
 std::vector<std::pair<Symbol, std::string>> Evaluator::EvalTargetExports() {
   std::vector<std::pair<Symbol, std::string>> result;
-  if (!current_scope_)
-    return result;
-  for (const auto& p : *current_scope_) {
-    auto found = exports_.find(p.first);
-    if (p.second->Export() || (found != exports_.end() && found->second))
-      result.emplace_back(p.first, "");
+  if (current_scope_) {
+    for (const auto& [name, var] : *current_scope_) {
+      auto found = exports_.find(name);
+      if (var->Export() || (found != exports_.end() && found->second))
+        result.emplace_back(name, "");
+    }
+  }
+  for (const auto& [name, is_exported] : exports_) {
+    if (is_exported && IsExportExpanded(name) &&
+        !(current_scope_ && current_scope_->count(name)))
+      result.emplace_back(name, "");
   }
   std::sort(result.begin(), result.end(), [](const auto& a, const auto& b) {
     return a.first.str() < b.first.str();

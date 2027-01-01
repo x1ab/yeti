@@ -179,8 +179,12 @@ class Evaluator {
   // Adds a target- or pattern-specific assignment to the variables of a target.
   void AssignTargetVar(const TargetAssign& assign, Vars* vars);
   const std::unordered_map<Symbol, bool>& exports() const { return exports_; }
+  // Whether the value of an exported global variable must be expanded for each
+  // recipe, as it can depend on the target. Even that can have side effects, so
+  // it must not be expanded elsewhere.
+  bool IsExportExpanded(Symbol name) const;
   // The variables exported to the recipe of the current target, except for the
-  // global ones.
+  // global ones that aren't expanded.
   std::vector<std::pair<Symbol, std::string>> EvalTargetExports();
 
   // Adds an expression to be expanded by the shell when the recipe runs. In the

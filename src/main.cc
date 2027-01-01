@@ -371,6 +371,9 @@ static int Run(const std::vector<Symbol>& targets,
   for (const auto& p : ev.exports()) {
     const Symbol name = p.first;
     if (p.second) {
+      // These are set for each recipe.
+      if (ev.IsExportExpanded(name))
+        continue;
       Var* v = ev.LookupVar(name);
       const std::string&& value = v->Eval(&ev);
       LOG("setenv(%s, %s)", name.c_str(), value.c_str());
