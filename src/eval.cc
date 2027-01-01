@@ -467,8 +467,12 @@ void Evaluator::EvalRuleSpecificAssign(const std::vector<Symbol>& targets,
     if (op == AssignOp::QUESTION_EQ && !is_pattern) {
       // Like in GNU make, this only depends on what has been read so far, not
       // on the patterns and the parents of the target. (For a pattern it can
-      // only be decided later, for each target.)
-      if (var_sym.PeekGlobalVar()->IsDefined())
+      // only be decided later, for each target.) If the target already has the
+      // variable, its modifiers still change below.
+      auto found = rule_vars_.find(target);
+      if ((found == rule_vars_.end() ||
+           !found->second->Peek(var_sym)->IsDefined()) &&
+          var_sym.PeekGlobalVar()->IsDefined())
         continue;
       op = AssignOp::EQ;
     }
@@ -529,6 +533,13 @@ void Evaluator::EvalRuleSpecificAssign(const std::vector<Symbol>& targets,
         }
         // It can still be the old one, if that's from an `override'.
         rhs_var = current_scope_->Peek(var_sym);
+        if (rhs_var->op() == AssignOp::PLUS_EQ && op != AssignOp::PLUS_EQ) {
+          // Like in GNU make, that keeps its value, but not what it was
+          // appended to.
+          rhs_var = rhs_var->Copy();
+          rhs_var->SetAssignOp(AssignOp::EQ);
+          current_scope_->Assign(var_sym, rhs_var, &readonly);
+        }
       }
       // Like in GNU make, the last assignment decides these.
       rhs_var->SetExport(stmt->is_export);

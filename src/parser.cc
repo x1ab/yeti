@@ -27,6 +27,7 @@
 #include "stats.h"
 #include "stmt.h"
 #include "strutil.h"
+#include "symtab.h"
 
 class Parser {
   struct IfState {
@@ -101,6 +102,28 @@ class Parser {
                    std::string_view s,
                    ParseExprOpt opt = ParseExprOpt::NORMAL) {
     return ::ParseExpr(loc, s, opt);
+  }
+
+  // Also returns the original text for $(value), which has no comment.
+  Value* ParseRhs(Loc* loc,
+                  std::string_view s,
+                  ParseExprOpt opt,
+                  std::string_view* orig) {
+    size_t unused;
+    size_t comment = s.size();
+    Value* v = ParseExprImpl(loc, s, NULL, opt, &unused, false, &comment);
+    *orig = s.substr(0, comment);
+    if (opt == ParseExprOpt::NORMAL &&
+        orig->find("\\#") != std::string_view::npos) {
+      std::string buf;
+      for (size_t i = 0; i < orig->size(); i++) {
+        if ((*orig)[i] != '\\' || i + 1 == orig->size() ||
+            (*orig)[i + 1] != '#')
+          buf += (*orig)[i];
+      }
+      *orig = Intern(buf).str();
+    }
+    return v;
   }
 
   void ParseLine(std::string_view line) {
@@ -221,8 +244,9 @@ class Parser {
       ParseExprOpt opt = rule_stmt->sep == RuleStmt::SEP_SEMICOLON
                              ? ParseExprOpt::COMMAND
                              : ParseExprOpt::NORMAL;
-      rule_stmt->orig_rhs = TrimLeftSpace(line.substr(found + 1));
-      rule_stmt->rhs = ParseExpr(&mutable_loc, rule_stmt->orig_rhs, opt);
+      rule_stmt->rhs =
+          ParseRhs(&mutable_loc, TrimLeftSpace(line.substr(found + 1)), opt,
+                   &rule_stmt->orig_rhs);
     } else {
       rule_stmt->lhs = ParseExpr(&mutable_loc, line);
       rule_stmt->sep = RuleStmt::SEP_NULL;
@@ -302,8 +326,8 @@ class Parser {
     Loc mutable_loc(loc_);
     stmt->set_loc(loc_);
     stmt->lhs = ParseExpr(&mutable_loc, lhs);
-    stmt->rhs = ParseExpr(&mutable_loc, rhs);
-    stmt->orig_rhs = rhs;
+    stmt->rhs =
+        ParseRhs(&mutable_loc, rhs, ParseExprOpt::NORMAL, &stmt->orig_rhs);
     stmt->op = op;
     stmt->directive = current_directive_;
     stmt->is_final = is_final;
