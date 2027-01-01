@@ -90,9 +90,6 @@ class Executor {
 
     double latest = kProcessing;
     for (auto const& d : n.order_onlys) {
-      if (Exists(d.second->output.str())) { // Skips updating it, even if it's outdated (#22).
-        continue;
-      }
       // Updating an order-only prerequisite doesn't make the target outdated.
       ExecNode(*d.second, n.output.c_str());
     }
