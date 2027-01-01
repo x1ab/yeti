@@ -16,9 +16,9 @@
 
 #include "exec.h"
 
-#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <math.h>
 //!!Sz: Replacing WEXITSTATUS of <sys/wait.h>...
 #if !defined(_WIN32)
 #	include <sys/wait.h>
@@ -90,7 +90,7 @@ class Executor {
 
     double latest = kProcessing;
     for (auto const& d : n.order_onlys) {
-      if (Exists(d.second->output.str())) {
+      if (Exists(d.second->output.str())) { // Skips updating it, even if it's outdated (#22).
         continue;
       }
       // Updating an order-only prerequisite doesn't make the target outdated.
