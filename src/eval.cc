@@ -36,6 +36,7 @@
 #include "file.h"
 #include "file_cache.h"
 #include "fileutil.h"
+#include "func.h"
 #include "parser.h"
 #include "rule.h"
 #include "stats.h"
@@ -281,6 +282,19 @@ Var* Evaluator::EvalRHS(Symbol lhs,
       result = new SimpleVar(origin, current_frame, loc_, this, rhs_v);
       break;
     }
+    case AssignOp::SHELL_EQ: {
+      // The command is run now, but its output is expanded only when used.
+      prev = PeekVarInCurrentScope(lhs);
+      if (avoid_io_)
+        Error("*** `!=' in a recipe is not supported in Ninja mode.");
+      std::string output;
+      EvalShell(rhs_v, this, &output);
+      orig_rhs = Intern(output).str();
+      Loc mutable_loc(loc_);
+      rhs_v = ParseExpr(&mutable_loc, orig_rhs, ParseExprOpt::DEFINE);
+      result = new RecursiveVar(rhs_v, origin, current_frame, loc_, orig_rhs);
+      break;
+    }
     case AssignOp::EQ:
       prev = PeekVarInCurrentScope(lhs);
       result = new RecursiveVar(rhs_v, origin, current_frame, loc_, orig_rhs);
@@ -339,6 +353,8 @@ void Evaluator::EvalAssign(const AssignStmt* stmt) {
   Symbol lhs = stmt->GetLhsSymbol(this);
   if (lhs.empty())
     Error("*** empty variable name.");
+  if (stmt->IsExport())
+    Export(lhs.str(), true);
 
   if (lhs == kKatiReadonlySym) {
     std::string rhs;
@@ -434,97 +450,108 @@ void Evaluator::MarkVarsReadonly(Value* vars_list) {
 
 void Evaluator::EvalRuleSpecificAssign(const std::vector<Symbol>& targets,
                                        const RuleStmt* stmt,
-                                       const std::string_view& after_targets,
-                                       size_t separator_pos) {
-  std::string_view var_name;
-  std::string_view rhs_string;
-  AssignOp assign_op;
-  ParseAssignStatement(after_targets, separator_pos, &var_name, &rhs_string,
-                       &assign_op);
-  Symbol var_sym = Intern(var_name);
-  // Keep the value, as it may only be in a temporary string.
-  rhs_string = Intern(rhs_string).str();
-  bool is_final = (stmt->sep == RuleStmt::SEP_FINALEQ);
+                                       std::string_view var_name,
+                                       AssignOp assign_op,
+                                       std::string_view rhs_string) {
+  if (var_name.empty())
+    Error("*** empty variable name.");
+  TargetAssign assign;
+  assign.loc = loc_;
+  assign.name = Intern(var_name);
+  assign.op = assign_op;
+  assign.is_override = stmt->is_override;
+  assign.is_export = stmt->is_export;
+  assign.is_private = stmt->is_private;
+  assign.is_final = (stmt->sep == RuleStmt::SEP_FINALEQ);
+  if (rhs_string.empty()) {
+    assign.rhs = stmt->rhs ? stmt->rhs : Value::NewLiteral("");
+    assign.orig_rhs = stmt->orig_rhs;
+  } else {
+    // The value comes from an expanded variable, so there's no original text.
+    // Keep it, as it may only be in a temporary string.
+    assign.orig_rhs = Intern(rhs_string).str();
+    assign.rhs = Value::NewLiteral(assign.orig_rhs);
+    if (stmt->rhs) {
+      assign.rhs = Value::NewExpr(loc_, assign.rhs, Value::NewLiteral(" ; "),
+                                  stmt->rhs);
+    }
+  }
+
   for (Symbol target : targets) {
-    const bool is_pattern = target.str().find('%') != std::string::npos;
-    AssignOp op = assign_op;
-    if (op == AssignOp::QUESTION_EQ && !is_pattern) {
-      // Like in GNU make, this only depends on what has been read so far, not
-      // on the patterns and the parents of the target. (For a pattern it can
-      // only be decided later, for each target.)
-      if (var_sym.PeekGlobalVar()->IsDefined())
-        continue;
+    assign.target = target;
+    if (target.str().find('%') == std::string::npos) {
+      auto p = rule_vars_.emplace(target, nullptr);
+      if (p.second)
+        p.first->second = new Vars;
+      AssignTargetVar(assign, p.first->second);
+    } else {
+      // The rest can only be done later, for each target.
+      TargetAssign& a = pattern_assigns_.emplace_back(assign);
+      if (a.op == AssignOp::COLON_EQ)
+        a.rhs = Value::NewLiteral(Intern(a.rhs->Eval(this)).str());
+    }
+  }
+}
+
+void Evaluator::AssignTargetVar(const TargetAssign& assign, Vars* vars) {
+  AssignOp op = assign.op;
+  if (op == AssignOp::QUESTION_EQ) {
+    // Like in GNU make, this doesn't depend on the parents of the target, and
+    // while reading, on the patterns. If the target already has the variable,
+    // its modifiers still change below.
+    if (!vars->Peek(assign.name)->IsDefined() &&
+        assign.name.PeekGlobalVar()->IsDefined())
+      return;
+    op = AssignOp::EQ;
+  }
+
+  Vars* orig_scope = current_scope_;
+  const Loc orig_loc = loc_;
+  current_scope_ = vars;
+  loc_ = assign.loc;
+  if (assign.name == kKatiReadonlySym) {
+    MarkVarsReadonly(assign.rhs);
+  } else {
+    bool needs_assign;
+    Var* var = EvalRHS(assign.name, assign.rhs, assign.orig_rhs, assign.op,
+                       assign.is_override, &needs_assign);
+    const Var* global = assign.name.PeekGlobalVar();
+    if (global->Origin() == VarOrigin::COMMAND_LINE &&
+        var->Origin() == VarOrigin::FILE) {
+      // The command line wins. This must be decided now, as the value can
+      // already be used (or appended to, with `override') by the next line.
+      if (needs_assign)
+        delete var;
+      var = global->Copy();
+      needs_assign = true;
       op = AssignOp::EQ;
     }
-
-    auto p = rule_vars_.emplace(target, nullptr);
-    if (p.second) {
-      p.first->second = new Vars;
-      if (is_pattern)
-        rule_var_patterns_.push_back(target);
-    }
-
-    Value* rhs;
-    std::string_view orig_rhs;
-    if (rhs_string.empty()) {
-      rhs = stmt->rhs;
-      orig_rhs = stmt->orig_rhs;
-    } else if (stmt->rhs) {
-      std::string_view sep(stmt->sep == RuleStmt::SEP_SEMICOLON ? " ; "
-                                                                : " = ");
-      rhs = Value::NewExpr(loc_, Value::NewLiteral(rhs_string),
-                           Value::NewLiteral(sep), stmt->rhs);
-    } else {
-      rhs = Value::NewLiteral(rhs_string);
-    }
-    if (!rhs_string.empty()) {
-      // The value comes from an expanded variable, so there's no original text.
-      orig_rhs = rhs_string;
-    }
-
-    if (is_pattern && op == AssignOp::COLON_EQ) {
-      // The other variables of the pattern aren't visible yet.
-      rhs = Value::NewLiteral(Intern(rhs->Eval(this)).str());
-    }
-
-    current_scope_ = p.first->second;
-    if (var_sym == kKatiReadonlySym) {
-      MarkVarsReadonly(rhs);
-    } else {
-      bool needs_assign;
-      Var* rhs_var = EvalRHS(var_sym, rhs, orig_rhs, assign_op,
-                             stmt->is_override, &needs_assign);
-      const Var* global = var_sym.PeekGlobalVar();
-      if (global->Origin() == VarOrigin::COMMAND_LINE &&
-          rhs_var->Origin() == VarOrigin::FILE) {
-        // The command line wins. This must be decided now, as the value can
-        // already be used (or appended to, with `override') by the next line.
-        if (needs_assign)
-          delete rhs_var;
-        rhs_var = global->Copy();
-        needs_assign = true;
-        op = AssignOp::EQ;
+    if (needs_assign) {
+      bool readonly;
+      var->SetAssignOp(op);
+      vars->Assign(assign.name, var, &readonly);
+      if (readonly) {
+        Error(StringPrintf("*** cannot assign to readonly variable: %s",
+                           assign.name.c_str()));
       }
-      if (needs_assign) {
-        bool readonly;
-        rhs_var->SetAssignOp(op);
-        current_scope_->Assign(var_sym, rhs_var, &readonly);
-        if (readonly) {
-          Error(StringPrintf("*** cannot assign to readonly variable: %s",
-                             var_sym.c_str()));
-        }
-        // It can still be the old one, if that's from an `override'.
-        rhs_var = current_scope_->Peek(var_sym);
-      }
-      // Like in GNU make, the last assignment decides these.
-      rhs_var->SetExport(stmt->is_export);
-      rhs_var->SetPrivate(stmt->is_private);
-      if (is_final) {
-        rhs_var->SetReadOnly();
+      // It can still be the old one, if that's from an `override'.
+      var = vars->Peek(assign.name);
+      if (var->op() == AssignOp::PLUS_EQ && op != AssignOp::PLUS_EQ) {
+        // Like in GNU make, that keeps its value, but not what it was appended
+        // to.
+        var = var->Copy();
+        var->SetAssignOp(AssignOp::EQ);
+        vars->Assign(assign.name, var, &readonly);
       }
     }
-    current_scope_ = NULL;
+    // Like in GNU make, the last assignment decides these.
+    var->SetExport(assign.is_export);
+    var->SetPrivate(assign.is_private);
+    if (assign.is_final)
+      var->SetReadOnly();
   }
+  loc_ = orig_loc;
+  current_scope_ = orig_scope;
 }
 
 void Evaluator::EvalRule(const RuleStmt* stmt) {
@@ -549,24 +576,25 @@ void Evaluator::EvalRule(const RuleStmt* stmt) {
   }
 
   // Figure out if this is a rule-specific variable assignment.
-  // It is an assignment when either after_targets contains an assignment token
-  // or separator is an assignment token, but only if there is no ';' before the
-  // first assignment token.
-  size_t separator_pos = after_targets.find_first_of("=;");
-  char separator = '\0';
-  if (separator_pos != std::string::npos) {
-    separator = after_targets[separator_pos];
-  } else if (separator_pos == std::string::npos &&
-             (stmt->sep == RuleStmt::SEP_EQ ||
-              stmt->sep == RuleStmt::SEP_FINALEQ)) {
-    separator_pos = after_targets.size();
-    separator = '=';
+  if (stmt->sep == RuleStmt::SEP_EQ || stmt->sep == RuleStmt::SEP_FINALEQ) {
+    EvalRuleSpecificAssign(targets, stmt, TrimSpace(after_targets), stmt->op,
+                           "");
+    return;
   }
 
-  // If variable name is not empty, we have rule- or target-specific
-  // variable assignment.
-  if (separator == '=' && separator_pos) {
-    EvalRuleSpecificAssign(targets, stmt, after_targets, separator_pos);
+  // Like in GNU make, the assignment token can come from a variable only
+  // together with the colon, if there is no ';' before it. Otherwise it's just
+  // a part of the prerequisites.
+  size_t separator_pos =
+      after_targets.find_first_of(stmt->has_colon ? ";" : "=;");
+  if (separator_pos != std::string::npos && separator_pos &&
+      after_targets[separator_pos] == '=') {
+    std::string_view var_name;
+    std::string_view rhs_string;
+    AssignOp op;
+    ParseAssignStatement(after_targets, separator_pos, &var_name, &rhs_string,
+                         &op);
+    EvalRuleSpecificAssign(targets, stmt, var_name, op, rhs_string);
     return;
   }
 
@@ -734,29 +762,20 @@ void Evaluator::EvalExport(const ExportStmt* stmt) {
   loc_ = stmt->loc();
   last_rule_ = NULL;
 
-  const std::string&& exports = stmt->expr->Eval(this);
-  for (std::string_view tok : WordScanner(exports)) {
-    size_t equal_index = tok.find('=');
-    std::string_view lhs;
-    if (equal_index == std::string::npos) {
-      lhs = tok;
-    } else if (equal_index == 0 ||
-               (equal_index == 1 &&
-                (tok[0] == ':' || tok[0] == '?' || tok[0] == '+')) ||
-               tok.substr(0, 3) == "::=") {
-      // Do not export tokens after an assignment.
-      break;
-    } else {
-      std::string_view rhs;
-      AssignOp op;
-      ParseAssignStatement(tok, equal_index, &lhs, &rhs, &op);
-    }
-    Symbol sym = Intern(lhs);
-    exports_[sym] = stmt->is_export;
+  Export(stmt->expr->Eval(this), stmt->is_export);
+}
+
+void Evaluator::Export(std::string_view names, bool is_export) {
+  for (std::string_view name : WordScanner(names)) {
+    // This can only come from an expanded variable, and it can't be a name.
+    if (name.find('=') != std::string::npos)
+      continue;
+    Symbol sym = Intern(name);
+    exports_[sym] = is_export;
 
     if (export_message_) {
       const char* prefix = "";
-      if (!stmt->is_export) {
+      if (!is_export) {
         prefix = "un";
       }
 

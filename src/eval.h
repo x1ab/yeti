@@ -117,6 +117,20 @@ class IncludeGraph {
   std::vector<const Frame*> include_stack_;
 };
 
+// A target- or pattern-specific assignment.
+struct TargetAssign {
+  Loc loc;
+  Symbol target;
+  Symbol name;
+  Value* rhs;
+  std::string_view orig_rhs;
+  AssignOp op;
+  bool is_override;
+  bool is_export;
+  bool is_private;
+  bool is_final;
+};
+
 class Evaluator {
   friend ScopedFrame;
   friend class ScopedLocalVar;
@@ -135,6 +149,7 @@ class Evaluator {
   void EvalIf(const IfStmt* stmt);
   void EvalInclude(const IncludeStmt* stmt);
   void EvalExport(const ExportStmt* stmt);
+  void Export(std::string_view names, bool is_export);
 
   Var* LookupVarForEval(Symbol name);
   Var* LookupVar(Symbol name);
@@ -154,10 +169,12 @@ class Evaluator {
   const std::unordered_map<Symbol, Vars*>& rule_vars() const {
     return rule_vars_;
   }
-  // The patterns in rule_vars(), in the order of their first use.
-  const std::vector<Symbol>& rule_var_patterns() const {
-    return rule_var_patterns_;
+  // The pattern-specific assignments, in the original order.
+  const std::vector<TargetAssign>& pattern_assigns() const {
+    return pattern_assigns_;
   }
+  // Adds a target- or pattern-specific assignment to the variables of a target.
+  void AssignTargetVar(const TargetAssign& assign, Vars* vars);
   const std::unordered_map<Symbol, bool>& exports() const { return exports_; }
   // The variables exported to the recipe of the current target, except for the
   // global ones.
@@ -263,11 +280,12 @@ class Evaluator {
 
   void EvalRuleSpecificAssign(const std::vector<Symbol>& targets,
                               const RuleStmt* stmt,
-                              const std::string_view& lhs_string,
-                              size_t separator_pos);
+                              std::string_view var_name,
+                              AssignOp assign_op,
+                              std::string_view rhs_string);
 
   std::unordered_map<Symbol, Vars*> rule_vars_;
-  std::vector<Symbol> rule_var_patterns_;
+  std::vector<TargetAssign> pattern_assigns_;
   std::vector<const Rule*> rules_;
   std::unordered_map<Symbol, bool> exports_;
   std::set<Symbol> symbols_for_eval_;

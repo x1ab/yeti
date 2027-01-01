@@ -506,7 +506,8 @@ Value* ParseExprImpl(Loc* loc,
                      const char* terms,
                      ParseExprOpt opt,
                      size_t* index_out,
-                     bool trim_right_space) {
+                     bool trim_right_space,
+                     size_t* comment_out) {
   Loc list_loc = *loc;
 
   if (!s.empty() && s.back() == '\r')
@@ -529,6 +530,8 @@ Value* ParseExprImpl(Loc* loc,
     if (!terms && c == '#' && ShouldHandleComments(opt)) {
       if (i > b)
         list.push_back(new Literal(s.substr(b, i - b)));
+      if (comment_out)
+        *comment_out = i;
       bool was_backslash = false;
       for (; i < s.size() && !(s[i] == '\n' && !was_backslash); i++) {
         was_backslash = !was_backslash && s[i] == '\\';
@@ -539,6 +542,8 @@ Value* ParseExprImpl(Loc* loc,
 
     if (c == '$') {
       if (i + 1 >= s.size()) {
+        // Like in GNU make, a single one at the end is literal.
+        i++;
         break;
       }
 

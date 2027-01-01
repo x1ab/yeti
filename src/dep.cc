@@ -40,45 +40,35 @@ namespace {
 static std::vector<std::unique_ptr<DepNode>> g_dep_node_pool;
 
 // The value of a target-specific variable set with +=: the old value, which can
-// be inherited or global, and the appended one. Both are expanded only when the
-// variable is used, except for the old value of a simple variable.
+// be inherited from a parent target, and the appended one. Both are expanded
+// only when the variable is used.
 class AppendedValue : public Value {
  public:
-  // Does not take ownership of |old_value|, which is NULL for a simple variable
-  // (see |old_str| then), and |v|.
-  AppendedValue(const Loc& loc,
-                const Value* old_value,
-                const std::string& old_str,
-                const Value* v)
-      : Value(loc), old_value_(old_value), old_str_(old_str), v_(v) {}
+  // Does not take ownership of |old_var| and |v|.
+  AppendedValue(const Loc& loc, const Var* old_var, const Value* v)
+      : Value(loc), old_var_(old_var), v_(v) {}
 
   virtual bool IsFunc(Evaluator* ev) const override {
-    return (old_value_ && old_value_->IsFunc(ev)) || v_->IsFunc(ev);
+    return old_var_->IsFunc(ev) || v_->IsFunc(ev);
   }
 
   virtual void Eval(Evaluator* ev, std::string* s) const override {
     ev->CheckStack();
     const size_t orig_size = s->size();
-    if (old_value_) {
-      old_value_->Eval(ev, s);
-    } else {
-      *s += old_str_;
-    }
+    old_var_->Eval(ev, s);
     if (s->size() > orig_size)
       *s += ' ';
     v_->Eval(ev, s);
   }
 
   virtual std::string DebugString_() const override {
-    return StringPrintf(
-        "AppendedValue(%s, %s)",
-        old_value_ ? DebugString(old_value_).c_str() : old_str_.c_str(),
-        DebugString(v_).c_str());
+    return StringPrintf("AppendedValue(%s, %s)",
+                        old_var_->DebugString().c_str(),
+                        DebugString(v_).c_str());
   }
 
  private:
-  const Value* old_value_;
-  const std::string old_str_;
+  const Var* old_var_;
   const Value* v_;
 };
 
@@ -336,16 +326,17 @@ class DepBuilder {
              const std::unordered_map<Symbol, Vars*>& rule_vars)
       : ev_(ev),
         rule_vars_(rule_vars),
-        rule_var_patterns_(ev->rule_var_patterns()),
+        pattern_assigns_(ev->pattern_assigns()),
         implicit_rules_(new RuleTrie()),
         depfile_var_name_(Intern(".KATI_DEPFILE")),
         implicit_outputs_var_name_(Intern(".KATI_IMPLICIT_OUTPUTS")),
         ninja_pool_var_name_(Intern(".KATI_NINJA_POOL")),
         validations_var_name_(Intern(".KATI_VALIDATIONS")),
         tags_var_name_(Intern(".KATI_TAGS")) {
-    std::stable_sort(
-        rule_var_patterns_.begin(), rule_var_patterns_.end(),
-        [](Symbol a, Symbol b) { return a.str().size() < b.str().size(); });
+    std::stable_sort(pattern_assigns_.begin(), pattern_assigns_.end(),
+                     [](const TargetAssign& a, const TargetAssign& b) {
+                       return a.target.str().size() < b.target.str().size();
+                     });
     ScopedTimeReporter tr("make dep (populate)");
     PopulateRules(rules);
     // TODO?
@@ -679,44 +670,45 @@ class DepBuilder {
   }
 
   // Adds the variables of all the matching patterns, before the others. Like in
-  // GNU make, it doesn't matter which rule builds the target, and the longer
-  // (i.e. more specific) patterns win.
+  // GNU make, it doesn't matter which rule builds the target, and the
+  // assignments of the longer (i.e. more specific) patterns come later.
   void AddPatternVars(Symbol output, std::vector<Vars*>* layers) {
-    std::vector<Vars*> found;
-    for (Symbol pattern : rule_var_patterns_) {
-      if (Pattern(pattern.str()).Match(output.str()))
-        found.push_back(LookupRuleVars(pattern));
+    std::vector<size_t> found;
+    for (size_t i = 0; i < pattern_assigns_.size(); i++) {
+      if (Pattern(pattern_assigns_[i].target.str()).Match(output.str()))
+        found.push_back(i);
     }
-    layers->insert(layers->begin(), found.begin(), found.end());
+    if (found.empty())
+      return;
+    auto [it, is_new] = pattern_vars_.emplace(found, nullptr);
+    if (is_new) {
+      it->second = new Vars;
+      for (size_t i : found)
+        ev_->AssignTargetVar(pattern_assigns_[i], it->second);
+    }
+    layers->insert(layers->begin(), it->second);
   }
 
   // Applies a target- or pattern-specific variable on the one it would hide:
   // that can be from a pattern, inherited from a parent target, or global.
   // Returns the one to be used, which can be either of them, or a new one. The
   // command line has already been considered when |var| was read.
-  // |has_pattern_value| is set if |old_var| comes from another pattern.
   Var* CombineVars(Symbol name,
                    Var* old_var,
                    Var* var,
-                   bool has_pattern_value,
                    Frame* frame,
                    const Loc& loc) {
-    // Only a pattern can have this (see EvalRuleSpecificAssign()). Like in GNU
-    // make, a value inherited from a parent target doesn't matter here.
-    if (var->op() == AssignOp::QUESTION_EQ)
-      return has_pattern_value || name.PeekGlobalVar()->IsDefined() ? old_var
-                                                                    : var;
-    if (var->op() != AssignOp::PLUS_EQ || !old_var->IsDefined())
+    // A += on a global variable looks that up itself, as a recipe can still
+    // change it with $(eval).
+    if (var->op() != AssignOp::PLUS_EQ || !old_var->IsDefined() ||
+        old_var == name.PeekGlobalVar())
       return var;
 
     // TODO: This has a leak.
     // The variables set with += are always recursive, see EvalRHS().
     const RecursiveVar* v = static_cast<RecursiveVar*>(var);
-    const RecursiveVar* old_rec = dynamic_cast<RecursiveVar*>(old_var);
-    Var* result = new RecursiveVar(
-        new AppendedValue(loc, old_rec ? old_rec->v_ : NULL,
-                          old_rec ? "" : old_var->Eval(ev_), v->v_),
-        var->Origin(), frame, loc, v->orig_);
+    Var* result = new RecursiveVar(new AppendedValue(loc, old_var, v->v_),
+                                   var->Origin(), frame, loc, v->orig_);
     result->SetExport(var->Export() || old_var->Export());
     return result;
   }
@@ -748,12 +740,6 @@ class DepBuilder {
     for (const Vars* vars : layers) {
       for (const auto& [name, var] : *vars) {
         CHECK(var);
-        bool has_pattern_value = false;
-        if (var->op() == AssignOp::QUESTION_EQ) {
-          // Only the patterns can have this, and they are the first ones.
-          for (size_t i = 0; layers[i] != vars; i++)
-            has_pattern_value |= layers[i]->Peek(name)->IsDefined();
-        }
         if (name == implicit_outputs_var_name_ ||
             name == validations_var_name_ || (skip_private && var->Private()))
           continue;
@@ -765,13 +751,12 @@ class DepBuilder {
         if (node_var) {
           *node_var =
               CombineVars(name, *node_var ? *node_var : ev_->LookupVar(name),
-                          var, has_pattern_value, frame, n->loc);
+                          var, frame, n->loc);
           continue;
         }
 
         Var* old_var = ev_->LookupVar(name);
-        Var* new_var =
-            CombineVars(name, old_var, var, has_pattern_value, frame, n->loc);
+        Var* new_var = CombineVars(name, old_var, var, frame, n->loc);
         if (new_var != old_var)
           sv->emplace_back(new ScopedVar(cur_rule_vars_.get(), name, new_var));
       }
@@ -1054,7 +1039,10 @@ class DepBuilder {
   };
   std::map<Symbol, RuleMerger, TargetComp> rules_;
   const std::unordered_map<Symbol, Vars*>& rule_vars_;
-  std::vector<Symbol> rule_var_patterns_;
+  std::vector<TargetAssign> pattern_assigns_;
+  // The results of the matching ones, by their indices. The DepNodes refer to
+  // these variables, so they must be kept.
+  std::map<std::vector<size_t>, Vars*> pattern_vars_;
   std::unique_ptr<Vars> cur_rule_vars_;
 
   std::unique_ptr<RuleTrie> implicit_rules_;
