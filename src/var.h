@@ -252,7 +252,7 @@ class ScopedVar {
  private:
   Vars* vars_;
   Var* orig_;
-  Vars::iterator iter_;
+  Symbol name_;
 };
 
 #endif  // VAR_H_
