@@ -641,23 +641,18 @@ class DepBuilder {
 
   // Applies a target- or pattern-specific variable on the one it would hide:
   // that can be from a pattern, inherited from a parent target, or global.
-  // Returns the one to be used, which can be either of them, or a new one.
+  // Returns the one to be used, which can be either of them, or a new one. The
+  // command line has already been considered when |var| was read.
   Var* CombineVars(Symbol name,
                    Var* old_var,
                    Var* var,
                    Frame* frame,
                    const Loc& loc) {
-    // Like in GNU make, only `override' wins over the command line.
-    Var* global = name.PeekGlobalVar();
-    if (global->Origin() == VarOrigin::COMMAND_LINE &&
-        var->Origin() != VarOrigin::OVERRIDE)
-      return global;
-
-    if (!old_var->IsDefined())
-      return var;
+    // Only a pattern can have this (see EvalRuleSpecificAssign()). Like in GNU
+    // make, a value inherited from a parent target doesn't matter here.
     if (var->op() == AssignOp::QUESTION_EQ)
-      return old_var;
-    if (var->op() != AssignOp::PLUS_EQ)
+      return name.PeekGlobalVar()->IsDefined() ? old_var : var;
+    if (var->op() != AssignOp::PLUS_EQ || !old_var->IsDefined())
       return var;
 
     // TODO: This has a leak.
@@ -668,8 +663,7 @@ class DepBuilder {
         new AppendedValue(loc, old_rec ? old_rec->v_ : NULL,
                           old_rec ? "" : old_var->Eval(ev_), v->v_),
         var->Origin(), frame, loc, v->orig_);
-    if (var->Export() || old_var->Export())
-      result->SetExport();
+    result->SetExport(var->Export() || old_var->Export());
     return result;
   }
 

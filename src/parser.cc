@@ -183,8 +183,21 @@ class Parser {
     Loc mutable_loc(loc_);
     if (found != std::string::npos) {
       found += sep + 1;
-      rule_stmt->lhs =
-          ParseExpr(&mutable_loc, TrimSpace(line.substr(0, found)));
+      std::string_view lhs = TrimSpace(line.substr(0, found));
+      std::string_view var_name;
+      if (line[found] == '=' && sep != std::string::npos)
+        var_name = ParseModifiers(line, sep + 1, found, rule_stmt);
+      if (rule_stmt->is_override || rule_stmt->is_export ||
+          rule_stmt->is_private) {
+        // Leave out the modifiers.
+        rule_stmt->lhs = Value::NewExpr(
+            loc_, ParseExpr(&mutable_loc, line.substr(0, sep + 1)),
+            Value::NewLiteral(" "),
+            ParseExpr(&mutable_loc,
+                      lhs.substr(var_name.data() - line.data())));
+      } else {
+        rule_stmt->lhs = ParseExpr(&mutable_loc, lhs);
+      }
       if (line[found] == ';') {
         rule_stmt->sep = RuleStmt::SEP_SEMICOLON;
       } else if (line[found] == '=') {
@@ -208,6 +221,40 @@ class Parser {
     }
     out_stmts_->push_back(rule_stmt);
     after_rule_ = true;
+  }
+
+  // Removes |word| from the beginning of |s|, if it's followed by another one.
+  static bool ConsumeModifier(std::string_view word, std::string_view* s) {
+    if (!HasPrefix(*s, word) || s->size() == word.size() ||
+        !isspace((*s)[word.size()]))
+      return false;
+    *s = TrimLeftSpace(s->substr(word.size()));
+    return true;
+  }
+
+  // Finds the modifiers in a target-specific assignment, between |begin| and
+  // the `=' at |equal|. Like in GNU make, they can't come from a variable.
+  // Returns the rest of the name.
+  static std::string_view ParseModifiers(std::string_view line,
+                                         size_t begin,
+                                         size_t equal,
+                                         RuleStmt* stmt) {
+    std::string_view name;
+    if (begin == equal)
+      return name;
+    std::string_view rhs;
+    AssignOp op;
+    ParseAssignStatement(line.substr(begin), equal - begin, &name, &rhs, &op);
+    while (true) {
+      if (ConsumeModifier("override", &name))
+        stmt->is_override = true;
+      else if (ConsumeModifier("export", &name))
+        stmt->is_export = true;
+      else if (ConsumeModifier("private", &name))
+        stmt->is_private = true;
+      else
+        return name;
+    }
   }
 
   void ParseAssign(std::string_view line, size_t separator_pos) {

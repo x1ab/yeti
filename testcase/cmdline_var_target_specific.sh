@@ -26,6 +26,7 @@ GLOBAL_APPEND += makefile
 OVERRIDE = makefile
 override OVERRIDE += override
 OVERRIDE += ignored
+override export OVERRIDE_EXPORT += makefile
 
 test: a.x b.x
 
@@ -42,12 +43,20 @@ a.x: override OVERRIDE_APPEND += target2
 a.x: override OVERRIDE_FIRST := target
 a.x: OVERRIDE_FIRST += ignored
 a.x: NOT_ON_COMMAND_LINE = target
+# These depend on the command line already while the makefile is read.
+a.x: IGNORED = ignored
+a.x: IGNORED_EARLY := $(IGNORED)
+a.x: override IGNORED += override
+a.x: IGNORED_EARLY2 := $(IGNORED)
+a.x: APPEND_EARLY := $(APPEND)
 
 %.x:
 	@echo '$@: [$(GLOBAL_APPEND)] [$(OVERRIDE)]'
 	@echo '$@: [$(PATTERN)] [$(PATTERN_OVERRIDE)]'
 	@echo '$@: [$(SET)] [$(SIMPLE)] [$(APPEND)] [$(COND)]'
 	@echo '$@: [$(OVERRIDDEN)] [$(OVERRIDE_APPEND)] [$(OVERRIDE_FIRST)]'
+	@echo '$@: [$(IGNORED)] [$(IGNORED_EARLY)] [$(IGNORED_EARLY2)] [$(APPEND_EARLY)]'
+	@echo "$@: [$(OVERRIDE_EXPORT)] [$$OVERRIDE_EXPORT]"
 	@echo '$@: [$(NOT_ON_COMMAND_LINE)] $(origin SET) $(origin OVERRIDDEN)'
 EOF
 
@@ -60,5 +69,6 @@ run() {
 
 run GLOBAL_APPEND=cl OVERRIDE=cl PATTERN=cl \
     PATTERN_OVERRIDE=cl SET='cl-$@' SIMPLE=cl APPEND:=cl COND=cl \
-    OVERRIDDEN=cl OVERRIDE_APPEND=cl OVERRIDE_FIRST=cl
+    OVERRIDDEN=cl OVERRIDE_APPEND=cl OVERRIDE_FIRST=cl \
+    IGNORED='cl-$@' OVERRIDE_EXPORT=cl
 run
