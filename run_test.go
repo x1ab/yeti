@@ -95,6 +95,8 @@ var normalizeKati = []normalization{
 	{regexp.MustCompile(`/bin/sh: `), ""},
 	{regexp.MustCompile(`.*: warning for parse error in an unevaluated line: [^\n]*`), ""},
 	{regexp.MustCompile(`([^\n ]+: )?FindEmulator: `), ""},
+	// More specific than GNU make's message
+	{regexp.MustCompile(`invalid variable name "[^"]*"\.`), "missing separator."},
 	// kati log ifles in find_command.mk
 	{regexp.MustCompile(` (\./+)+kati\.\S+`), ""},
 	// json files in find_command.mk
