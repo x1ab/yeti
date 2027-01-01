@@ -528,13 +528,7 @@ void EvalFunc(const std::vector<Value*>& args, Evaluator* ev, std::string*) {
                   "*warning*: $(eval) in a recipe is not recommended: %s",
                   text->c_str());
   }
-  std::vector<Stmt*> stmts;
-  Parse(*text, ev->loc(), &stmts);
-  for (Stmt* stmt : stmts) {
-    LOG("%s", stmt->DebugString().c_str());
-    stmt->Eval(ev);
-    // delete stmt;
-  }
+  EvalText(*text, ev->loc(), ev);
 }
 
 // #define TEST_FIND_EMULATOR

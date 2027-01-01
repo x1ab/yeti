@@ -73,7 +73,6 @@ class Value : public Evaluable {
 
 enum struct ParseExprOpt {
   NORMAL = 0,
-  DEFINE,
   COMMAND,
   FUNC,
 };
@@ -83,8 +82,7 @@ Value* ParseExprImpl(Loc* loc,
                      const char* terms,
                      ParseExprOpt opt,
                      size_t* index_out,
-                     bool trim_right_space = false,
-                     size_t* comment_out = nullptr);
+                     bool trim_right_space = false);
 Value* ParseExpr(Loc* loc,
                  std::string_view s,
                  ParseExprOpt opt = ParseExprOpt::NORMAL);

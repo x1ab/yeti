@@ -291,7 +291,7 @@ Var* Evaluator::EvalRHS(Symbol lhs,
       EvalShell(rhs_v, this, &output);
       orig_rhs = Intern(output).str();
       Loc mutable_loc(loc_);
-      rhs_v = ParseExpr(&mutable_loc, orig_rhs, ParseExprOpt::DEFINE);
+      rhs_v = ParseExpr(&mutable_loc, orig_rhs);
       result = new RecursiveVar(rhs_v, origin, current_frame, loc_, orig_rhs);
       break;
     }
@@ -474,7 +474,7 @@ void Evaluator::EvalRuleSpecificAssign(const std::vector<Symbol>& targets,
     // Keep it, as it may only be in a temporary string.
     assign.orig_rhs = Intern(rhs_string).str();
     Loc mutable_loc(loc_);
-    assign.rhs = ParseExpr(&mutable_loc, assign.orig_rhs, ParseExprOpt::DEFINE);
+    assign.rhs = ParseExpr(&mutable_loc, assign.orig_rhs);
     if (stmt->rhs) {
       assign.rhs = Value::NewExpr(loc_, assign.rhs, Value::NewLiteral(" ; "),
                                   stmt->rhs);
@@ -648,14 +648,6 @@ void Evaluator::EvalRule(const RuleStmt* stmt) {
 void Evaluator::EvalCommand(const CommandStmt* stmt) {
   loc_ = stmt->loc();
 
-  if (!last_rule_) {
-    std::vector<Stmt*> stmts;
-    ParseNoStats(stmt->orig, stmt->loc(), &stmts);
-    for (Stmt* a : stmts)
-      a->Eval(this);
-    return;
-  }
-
   last_rule_->cmds.push_back(stmt->expr);
   stmt->expr->WarnSyntaxError();
   if (last_rule_->cmd_lineno == 0)
@@ -663,7 +655,7 @@ void Evaluator::EvalCommand(const CommandStmt* stmt) {
   LOG("Command: %s", Value::DebugString(stmt->expr).c_str());
 }
 
-void Evaluator::EvalIf(const IfStmt* stmt) {
+bool Evaluator::EvalIf(const IfStmt* stmt) {
   loc_ = stmt->loc();
 
   bool is_true;
@@ -694,16 +686,7 @@ void Evaluator::EvalIf(const IfStmt* stmt) {
       abort();
   }
 
-  const std::vector<Stmt*>* stmts;
-  if (is_true) {
-    stmts = &stmt->true_stmts;
-  } else {
-    stmts = &stmt->false_stmts;
-  }
-  for (Stmt* a : *stmts) {
-    LOG("%s", a->DebugString().c_str());
-    a->Eval(this);
-  }
+  return is_true;
 }
 
 void Evaluator::DoInclude(const std::string& fname) {
@@ -718,10 +701,7 @@ void Evaluator::DoInclude(const std::string& fname) {
   Var* var_list = LookupVar(Intern("MAKEFILE_LIST"));
   std::string_view name = Intern(TrimLeadingCurdir(fname)).str();
   var_list->AppendVar(this, Value::NewLiteral(name), name);
-  for (Stmt* stmt : mk.stmts()) {
-    LOG("%s", stmt->DebugString().c_str());
-    stmt->Eval(this);
-  }
+  EvalMakefile(mk, this);
 
   for (auto& mk : profiled_files_) {
     stats.MarkInteresting(mk);

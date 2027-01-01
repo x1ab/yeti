@@ -60,11 +60,5 @@ Makefile::Makefile(const std::string& filename)
   if (close(fd) < 0) {
     PERROR("close failed for %s", filename.c_str());
   }
-
-  Parse(this);
 }
 
-Makefile::~Makefile() {
-  for (Stmt* stmt : stmts_)
-    delete stmt;
-}

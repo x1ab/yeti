@@ -21,20 +21,17 @@
 #include "loc.h"
 #include "stmt.h"
 
+class Evaluator;
 class Makefile;
 
-void Parse(Makefile* mk);
-void Parse(std::string_view buf, const Loc& loc, std::vector<Stmt*>* out_asts);
-void ParseNoStats(std::string_view buf,
-                  const Loc& loc,
-                  std::vector<Stmt*>* out_asts);
+// Read and evaluate it line by line.
+void EvalMakefile(const Makefile& mk, Evaluator* ev);
+void EvalText(std::string_view buf, const Loc& loc, Evaluator* ev);
 
 void ParseAssignStatement(std::string_view line,
                           size_t sep,
                           std::string_view* lhs,
                           std::string_view* rhs,
                           AssignOp* op);
-
-const std::vector<ParseErrorStmt*>& GetParseErrors();
 
 #endif  // PARSER_H_

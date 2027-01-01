@@ -134,6 +134,9 @@ std::string_view StripExt(std::string_view s);
 void NormalizePath(std::string* o);
 void AbsPath(std::string_view s, std::string* o);
 
+// Returns the end of the variable reference starting at |i|, where |s| has a $.
+size_t SkipReference(std::string_view s, size_t i);
+
 size_t FindOutsideParen(std::string_view s, char c);
 size_t FindTwoOutsideParen(std::string_view s, char c1, char c2);
 size_t FindThreeOutsideParen(std::string_view s, char c1, char c2, char c3);
