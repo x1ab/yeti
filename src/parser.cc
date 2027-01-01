@@ -769,4 +769,3 @@ void ParseAssignStatement(std::string_view line,
   *lhs = TrimSpace(line.substr(0, lhs_end));
   *rhs = TrimLeftSpace(line.substr(std::min(sep + 1, line.size())));
 }
-

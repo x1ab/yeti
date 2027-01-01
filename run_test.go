@@ -93,7 +93,6 @@ var normalizeKati = []normalization{
 	{regexp.MustCompile(`c?kati: `), ""},
 	{regexp.MustCompile(`/bin/(ba)?sh: line 1: `), ""},
 	{regexp.MustCompile(`/bin/sh: `), ""},
-	{regexp.MustCompile(`.*: warning for parse error in an unevaluated line: [^\n]*`), ""},
 	{regexp.MustCompile(`([^\n ]+: )?FindEmulator: `), ""},
 	// More specific than GNU make's message
 	{regexp.MustCompile(`invalid variable name "[^"]*"\.`), "missing separator."},

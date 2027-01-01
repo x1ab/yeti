@@ -149,6 +149,12 @@ class Evaluator {
   void EvalAssign(const AssignStmt* stmt);
   void EvalRule(const RuleStmt* stmt);
   void EvalCommand(const CommandStmt* stmt);
+  // Returns if the condition is true.
+  bool EvalIf(const IfStmt* stmt);
+  void EvalInclude(const IncludeStmt* stmt);
+  void EvalExport(const ExportStmt* stmt);
+  void Export(std::string_view names, bool is_export);
+
   // Whether an indented line is a recipe.
   bool IsInRule() const { return last_rule_; }
 
@@ -164,11 +170,6 @@ class Evaluator {
     Evaluator* ev_;
     Rule* last_rule_;
   };
-  // Returns if the condition is true.
-  bool EvalIf(const IfStmt* stmt);
-  void EvalInclude(const IncludeStmt* stmt);
-  void EvalExport(const ExportStmt* stmt);
-  void Export(std::string_view names, bool is_export);
 
   Var* LookupVarForEval(Symbol name);
   Var* LookupVar(Symbol name);
