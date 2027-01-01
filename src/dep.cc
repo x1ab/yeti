@@ -472,71 +472,89 @@ class DepBuilder {
 
   // Handles the variables that change the dependency graph.
   void PopulateGraphVars() {
-    // Those with their own recipes come first, as the outputs of these can
-    // matter when looking for the implicit rules of the others.
     std::vector<Symbol> targets;
-    std::vector<Symbol> others;
     for (const auto& [target, vars] : rule_vars_) {
       if (!vars->Lookup(implicit_outputs_var_name_)->IsDefined() &&
           !vars->Lookup(validations_var_name_)->IsDefined())
         continue;
-      auto found = rules_.find(target);
-      if (found != rules_.end() && found->second.primary_rule)
-        targets.push_back(target);
-      else
-        others.push_back(target);
+      targets.push_back(target);
     }
-    auto less = [](Symbol a, Symbol b) { return a.str() < b.str(); };
-    std::sort(targets.begin(), targets.end(), less);
-    std::sort(others.begin(), others.end(), less);
-    targets.insert(targets.end(), others.begin(), others.end());
-
-    for (Symbol target : targets) {
-      Vars* vars = LookupRuleVars(target);
-      Var* implicit_outputs_var = vars->Lookup(implicit_outputs_var_name_);
-      Var* validations_var = vars->Lookup(validations_var_name_);
-      DepNode n(target, false, false, false);
-      const RuleMerger* unused;
-      std::shared_ptr<Rule> pattern_rule;
-      std::vector<Vars*> layers;
-      if (!PickRule(target, &n, &unused, &pattern_rule, &layers))
-        continue;
-      RuleMerger& merger = rules_[target];
-      const Rule* recipe =
-          pattern_rule ? pattern_rule.get() : merger.primary_rule;
-
-      // These change the graph, so the variables that would be inherited from a
-      // parent target aren't known yet, only the target's own ones.
-      merger.FillDepNode(target, pattern_rule.get(), &n);
-      std::string implicit_outputs;
-      std::string validations;
-      {
-        cur_rule_vars_.reset(new Vars);
-        ev_->set_current_scope(cur_rule_vars_.get());
-        ScopedVars sv;
-        AddPatternVars(target, &layers);
-        ApplyRuleVars(layers, false, NULL, &n, &sv);
-        n.rule_vars = cur_rule_vars_.get();
-        ScopedTarget scoped_target(ev_, n);
-        implicit_outputs_var->Eval(ev_, &implicit_outputs);
-        validations_var->Eval(ev_, &validations);
-        RestoreVars(&sv);
+    std::sort(targets.begin(), targets.end(),
+              [](Symbol a, Symbol b) { return a.str() < b.str(); });
+    // An implicit rule can need the implicit outputs of other targets, so those
+    // with their own recipes come first, and then those without one are tried
+    // again, as long as there are new outputs.
+    std::stable_partition(targets.begin(), targets.end(), [this](Symbol s) {
+      const RuleMerger* merger = LookupRuleMerger(s);
+      return merger && merger->primary_rule;
+    });
+    bool has_new = true;
+    while (has_new) {
+      has_new = false;
+      std::vector<Symbol> skipped;
+      for (Symbol target : targets) {
+        if (PopulateGraphVars(target, false))
+          has_new = true;
+        else
+          skipped.push_back(target);
       }
-      ev_->set_current_scope(NULL);
-      cur_rule_vars_.reset(NULL);
-
-      for (std::string_view output : WordScanner(implicit_outputs)) {
-        Symbol sym = Intern(TrimLeadingCurdir(output));
-        rules_[sym].SetImplicitOutput(sym, target, &merger, recipe);
-        merger.AddImplicitOutput(sym, &rules_[sym]);
-      }
-      for (std::string_view validation : WordScanner(validations)) {
-        Symbol sym = Intern(TrimLeadingCurdir(validation));
-        merger.AddValidation(sym);
-      }
+      targets.swap(skipped);
     }
+    for (Symbol target : targets)
+      PopulateGraphVars(target, true);
+
     // PickRule() may have marked the other outputs of implicit rules.
     done_.clear();
+  }
+
+  // Returns false if there's no recipe yet. Then nothing happens, except if
+  // that |is_final|, and there's another rule.
+  bool PopulateGraphVars(Symbol target, bool is_final) {
+    Vars* vars = LookupRuleVars(target);
+    Var* implicit_outputs_var = vars->Lookup(implicit_outputs_var_name_);
+    Var* validations_var = vars->Lookup(validations_var_name_);
+    DepNode n(target, false, false, false);
+    const RuleMerger* unused;
+    std::shared_ptr<Rule> pattern_rule;
+    std::vector<Vars*> layers;
+    if (!PickRule(target, &n, &unused, &pattern_rule, &layers))
+      return false;
+    RuleMerger& merger = rules_[target];
+    const Rule* recipe =
+        pattern_rule ? pattern_rule.get() : merger.primary_rule;
+    if (!recipe && !is_final)
+      return false;
+
+    // These change the graph, so the variables that would be inherited from a
+    // parent target aren't known yet, only the target's own ones.
+    merger.FillDepNode(target, pattern_rule.get(), &n);
+    std::string implicit_outputs;
+    std::string validations;
+    {
+      cur_rule_vars_.reset(new Vars);
+      ev_->set_current_scope(cur_rule_vars_.get());
+      ScopedVars sv;
+      AddPatternVars(target, &layers);
+      ApplyRuleVars(layers, false, NULL, &n, &sv);
+      n.rule_vars = cur_rule_vars_.get();
+      ScopedTarget scoped_target(ev_, n);
+      implicit_outputs_var->Eval(ev_, &implicit_outputs);
+      validations_var->Eval(ev_, &validations);
+      RestoreVars(&sv);
+    }
+    ev_->set_current_scope(NULL);
+    cur_rule_vars_.reset(NULL);
+
+    for (std::string_view output : WordScanner(implicit_outputs)) {
+      Symbol sym = Intern(TrimLeadingCurdir(output));
+      rules_[sym].SetImplicitOutput(sym, target, &merger, recipe);
+      merger.AddImplicitOutput(sym, &rules_[sym]);
+    }
+    for (std::string_view validation : WordScanner(validations)) {
+      Symbol sym = Intern(TrimLeadingCurdir(validation));
+      merger.AddValidation(sym);
+    }
+    return true;
   }
 
   bool PopulateSuffixRule(const Rule* rule, Symbol output) {

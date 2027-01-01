@@ -21,7 +21,7 @@ mk="$@"
 cat <<'EOF' > Makefile
 %.x: V = pattern
 
-all: a.x b.x c.o
+all: a.x b.x c.o chain1.z
 
 a.x: .KATI_IMPLICIT_OUTPUTS = $@.side $(V)-$*.side
 a.x: .KATI_VALIDATIONS = $@.check
@@ -32,6 +32,18 @@ b.x: .KATI_IMPLICIT_OUTPUTS = $(@:.x=.side)
 c.o: .KATI_IMPLICIT_OUTPUTS = $(<:.c=.d)
 .c.o:
 	echo '$@ from $<'
+
+# The implicit rules need the implicit outputs of other targets, which come
+# later in any order.
+chain1.z: .KATI_IMPLICIT_OUTPUTS = chain1.side
+chain2.z: .KATI_IMPLICIT_OUTPUTS = chain2.side
+chain3.y: .KATI_IMPLICIT_OUTPUTS = chain3.side
+%1.z: %2.side
+	touch $@ $*1.side
+%2.z: %3.side
+	touch $@ $*2.side
+%.y:
+	touch $@ $*.side
 
 # Nothing can build it, so this has no effect.
 unknown: .KATI_VALIDATIONS = a.x.check
@@ -58,5 +70,8 @@ if [ -e ninja.sh ]; then
   check 'a.x | a.x.side pattern-a.side: rule[0-9]* *|@ a.x.check'
   check 'b.x | b.side: rule[0-9]* input'
   check 'c.o | c.d: rule[0-9]* c.c'
+  check 'chain1.z | chain1.side: rule[0-9]* chain2.side'
+  check 'chain2.z | chain2.side: rule[0-9]* chain3.side'
+  check 'chain3.y | chain3.side: rule[0-9]*'
   ./ninja.sh -j1 -w dupbuild=err ${targets}
 fi
