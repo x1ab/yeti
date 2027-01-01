@@ -31,6 +31,7 @@
 #include <string.h>
 #include <algorithm>
 
+#include "dep.h"
 #include "expr.h"
 #include "file.h"
 #include "file_cache.h"
@@ -293,7 +294,14 @@ Var* Evaluator::EvalRHS(Symbol lhs,
                            lhs.c_str()));
       } else {
         result = prev;
-        result->AppendVar(this, rhs_v);
+        // Like with the other operators, these win over the makefile.
+        if (is_override ||
+            (prev->Origin() != VarOrigin::OVERRIDE &&
+             (prev->Origin() != VarOrigin::COMMAND_LINE || is_commandline_))) {
+          result->AppendVar(this, rhs_v);
+          if (is_override)
+            result->SetOrigin(origin);
+        }
         *needs_assign = false;
       }
       break;
@@ -422,6 +430,15 @@ void Evaluator::MarkVarsReadonly(Value* vars_list) {
   }
 }
 
+// Removes |word| from the beginning of |s|, if it's followed by another one.
+static bool ConsumeModifier(std::string_view word, std::string_view* s) {
+  if (!HasPrefix(*s, word) || s->size() == word.size() ||
+      !isspace((*s)[word.size()]))
+    return false;
+  *s = TrimLeftSpace(s->substr(word.size()));
+  return true;
+}
+
 void Evaluator::EvalRuleSpecificAssign(const std::vector<Symbol>& targets,
                                        const RuleStmt* stmt,
                                        const std::string_view& after_targets,
@@ -431,17 +448,45 @@ void Evaluator::EvalRuleSpecificAssign(const std::vector<Symbol>& targets,
   AssignOp assign_op;
   ParseAssignStatement(after_targets, separator_pos, &var_name, &rhs_string,
                        &assign_op);
+  bool is_override = false;
+  bool is_export = false;
+  bool is_private = false;
+  while (true) {
+    if (ConsumeModifier("override", &var_name))
+      is_override = true;
+    else if (ConsumeModifier("export", &var_name))
+      is_export = true;
+    else if (ConsumeModifier("private", &var_name))
+      is_private = true;
+    else
+      break;
+  }
   Symbol var_sym = Intern(var_name);
+  // Keep the value, as it may only be in a temporary string.
+  rhs_string = Intern(rhs_string).str();
   bool is_final = (stmt->sep == RuleStmt::SEP_FINALEQ);
   for (Symbol target : targets) {
+    AssignOp op = assign_op;
+    if (op == AssignOp::QUESTION_EQ &&
+        target.str().find('%') == std::string::npos) {
+      // Like in GNU make, this only depends on what has been read so far, not
+      // on the patterns and the parents of the target. (For a pattern it can
+      // only be decided later, for each target.)
+      if (var_sym.PeekGlobalVar()->IsDefined())
+        continue;
+      op = AssignOp::EQ;
+    }
+
     auto p = rule_vars_.emplace(target, nullptr);
     if (p.second) {
       p.first->second = new Vars;
     }
 
     Value* rhs;
+    std::string_view orig_rhs;
     if (rhs_string.empty()) {
       rhs = stmt->rhs;
+      orig_rhs = stmt->orig_rhs;
     } else if (stmt->rhs) {
       std::string_view sep(stmt->sep == RuleStmt::SEP_SEMICOLON ? " ; "
                                                                 : " = ");
@@ -450,17 +495,25 @@ void Evaluator::EvalRuleSpecificAssign(const std::vector<Symbol>& targets,
     } else {
       rhs = Value::NewLiteral(rhs_string);
     }
+    if (!rhs_string.empty()) {
+      // The value comes from an expanded variable, so there's no original text.
+      orig_rhs = rhs_string;
+    }
 
     current_scope_ = p.first->second;
     if (var_sym == kKatiReadonlySym) {
       MarkVarsReadonly(rhs);
     } else {
       bool needs_assign;
-      Var* rhs_var = EvalRHS(var_sym, rhs, std::string_view("*TODO*"),
-                             assign_op, false, &needs_assign);
+      Var* rhs_var = EvalRHS(var_sym, rhs, orig_rhs, assign_op, is_override,
+                             &needs_assign);
+      if (is_export)
+        rhs_var->SetExport();
+      if (is_private)
+        rhs_var->SetPrivate();
       if (needs_assign) {
         bool readonly;
-        rhs_var->SetAssignOp(assign_op);
+        rhs_var->SetAssignOp(op);
         current_scope_->Assign(var_sym, rhs_var, &readonly);
         if (readonly) {
           Error(StringPrintf("*** cannot assign to readonly variable: %s",
@@ -944,4 +997,35 @@ void Evaluator::SetEvaluatingCommand(bool evaluating_command) {
   is_evaluating_command_ = evaluating_command;
 }
 
+std::vector<std::pair<Symbol, std::string>> Evaluator::EvalTargetExports() {
+  std::vector<std::pair<Symbol, std::string>> result;
+  if (!current_scope_)
+    return result;
+  for (const auto& p : *current_scope_) {
+    auto found = exports_.find(p.first);
+    if (p.second->Export() || (found != exports_.end() && found->second))
+      result.emplace_back(p.first, "");
+  }
+  std::sort(result.begin(), result.end(), [](const auto& a, const auto& b) {
+    return a.first.str() < b.first.str();
+  });
+  for (auto& p : result) {
+    p.second = EvalVar(p.first);
+  }
+  return result;
+}
+
 SymbolSet Evaluator::used_undefined_vars_;
+
+ScopedTarget::ScopedTarget(Evaluator* ev, const DepNode& n)
+    : ev_(ev),
+      orig_scope_(ev->current_scope_),
+      orig_target_(ev->current_target_) {
+  ev->current_scope_ = n.rule_vars;
+  ev->current_target_ = &n;
+}
+
+ScopedTarget::~ScopedTarget() {
+  ev_->current_scope_ = orig_scope_;
+  ev_->current_target_ = orig_target_;
+}

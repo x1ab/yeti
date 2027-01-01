@@ -55,7 +55,9 @@ Var::Var(VarOrigin origin, Frame* definition, Loc loc)
       readonly_(false),
       deprecated_(false),
       obsolete_(false),
-      self_referential_(false) {}
+      self_referential_(false),
+      export_(false),
+      private_(false) {}
 
 Var::~Var() {
   diagnostic_messages_.erase(this);
@@ -374,8 +376,9 @@ void Vars::Assign(Symbol name, Var* v, bool* readonly) {
       *readonly = true;
       return;
     }
-    if (orig->Origin() == VarOrigin::OVERRIDE ||
-        orig->Origin() == VarOrigin::ENVIRONMENT_OVERRIDE) {
+    if (v->Origin() != VarOrigin::OVERRIDE &&
+        (orig->Origin() == VarOrigin::OVERRIDE ||
+         orig->Origin() == VarOrigin::ENVIRONMENT_OVERRIDE)) {
       return;
     }
     if (orig->Origin() == VarOrigin::AUTOMATIC) {
@@ -405,4 +408,11 @@ ScopedVar::~ScopedVar() {
   } else {
     vars_->erase(iter_);
   }
+}
+
+ScopedLocalVar::ScopedLocalVar(Evaluator* ev, Symbol name, Var* var)
+    : global_(name, var) {
+  Vars* scope = ev->current_scope_;
+  if (scope && scope->find(name) != scope->end())
+    target_ = std::make_unique<ScopedVar>(scope, name, var);
 }

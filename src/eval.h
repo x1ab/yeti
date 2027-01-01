@@ -31,6 +31,7 @@ class Makefile;
 class Rule;
 class Var;
 class Vars;
+struct DepNode;
 
 class IncludeGraph;
 
@@ -118,6 +119,8 @@ class IncludeGraph {
 
 class Evaluator {
   friend ScopedFrame;
+  friend class ScopedLocalVar;
+  friend class ScopedTarget;
 
  public:
   Evaluator();
@@ -152,6 +155,12 @@ class Evaluator {
     return rule_vars_;
   }
   const std::unordered_map<Symbol, bool>& exports() const { return exports_; }
+  // The variables exported to the recipe of the current target, except for the
+  // global ones.
+  std::vector<std::pair<Symbol, std::string>> EvalTargetExports();
+
+  // The target being evaluated, or NULL. See ScopedTarget.
+  const DepNode* current_target() const { return current_target_; }
 
   void PrintIncludeStack();
   void Error(const std::string& msg);
@@ -172,6 +181,10 @@ class Evaluator {
     delayed_output_commands_.push_back(c);
   }
   void clear_delayed_output_commands() { delayed_output_commands_.clear(); }
+
+  // Whether the recipe has already set the variable used for $? in Ninja mode.
+  bool found_new_inputs() const { return found_new_inputs_; }
+  void set_found_new_inputs(bool val) { found_new_inputs_ = val; }
 
   static const SymbolSet& used_undefined_vars() { return used_undefined_vars_; }
 
@@ -250,6 +263,7 @@ class Evaluator {
 
   Rule* last_rule_;
   Vars* current_scope_;
+  const DepNode* current_target_ = nullptr;
 
   Loc loc_;
   bool is_bootstrap_;
@@ -270,6 +284,7 @@ class Evaluator {
   // Commands which should run at ninja-time (i.e., info, warning, and
   // error).
   std::vector<std::string> delayed_output_commands_;
+  bool found_new_inputs_ = false;
 
   Symbol posix_sym_;
   bool is_posix_;
@@ -287,6 +302,22 @@ class Evaluator {
   static SymbolSet used_undefined_vars_;
 
   bool is_evaluating_command_ = false;
+};
+
+// While this exists, everything is evaluated as seen by a target: with its own
+// (and inherited) variables and the automatic ones. Anything that belongs to a
+// target should be evaluated like this, not just its recipe (see #46).
+class ScopedTarget {
+ public:
+  ScopedTarget(Evaluator* ev, const DepNode& n);
+  ScopedTarget(const ScopedTarget&) = delete;
+  ScopedTarget& operator=(const ScopedTarget&) = delete;
+  ~ScopedTarget();
+
+ private:
+  Evaluator* ev_;
+  Vars* orig_scope_;
+  const DepNode* orig_target_;
 };
 
 #endif  // EVAL_H_

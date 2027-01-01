@@ -142,6 +142,7 @@ struct NinjaNode {
   const DepNode* node;
   std::vector<Command> commands;
   int rule_id;
+  std::string shell;
   std::string depfile;
   std::string pool;
   std::string tags;
@@ -153,7 +154,6 @@ class NinjaGenerator {
       : ce_(ev),
         ev_(ev),
         rule_id_(0),
-        shell_(EscapeNinja(ev->GetShell())),
         shell_flags_(EscapeNinja(ev->GetShellFlag())),
         kati_binary_(GetExecutablePath()),
         start_time_(start_time),
@@ -214,22 +214,7 @@ class NinjaGenerator {
     nn.commands = ce_.Eval(node);
     nn.rule_id = nn.commands.empty() ? -1 : rule_id_++;
 
-    // These can have automatic variables, which are only valid for this node
-    // until the recipe of the next one is evaluated. Like in the recipe, the
-    // variables of the target (also the inherited ones) must be visible, too.
-    ev_->set_current_scope(node.rule_vars);
-    if (node.depfile_var && !nn.commands.empty()) {
-      node.depfile_var->Eval(ev_, &nn.depfile);
-    }
-    if (node.ninja_pool_var) {
-      node.ninja_pool_var->Eval(ev_, &nn.pool);
-    }
-    if (node.tags_var) {
-      node.tags_var->Eval(ev_, &nn.tags);
-    }
-    ev_->set_current_scope(NULL);
-    // Don't let $(info) etc. in them add commands to the next recipe.
-    ev_->clear_delayed_output_commands();
+    EvalRuleVars(node, &nn);
 
     for (auto const& [symbol, depnode] : node.deps) {
       PopulateNinjaNode(*depnode);
@@ -240,6 +225,50 @@ class NinjaGenerator {
     for (auto const& [symbol, depnode] : node.validations) {
       PopulateNinjaNode(*depnode);
     }
+  }
+
+  // What belongs to the node besides its recipe.
+  void EvalRuleVars(const DepNode& node, NinjaNode* nn) {
+    ScopedTarget target(ev_, node);
+    if (!nn->commands.empty()) {
+      nn->shell = EscapeNinja(ev_->GetShell());
+      AddTargetExports(&nn->commands);
+      if (node.depfile_var) {
+        node.depfile_var->Eval(ev_, &nn->depfile);
+      }
+    }
+    if (node.ninja_pool_var) {
+      node.ninja_pool_var->Eval(ev_, &nn->pool);
+    }
+    if (node.tags_var) {
+      node.tags_var->Eval(ev_, &nn->tags);
+    }
+    // Don't let $(info) etc. in them add commands to the next recipe.
+    ev_->clear_delayed_output_commands();
+  }
+
+  // The global values are in env.sh, but these must be set for each recipe.
+  void AddTargetExports(std::vector<Command>* commands) {
+    std::string cmd;
+    for (const auto& [name, value] : ev_->EvalTargetExports()) {
+      cmd += cmd.empty() ? "export " : " ";
+      cmd += name.str();
+      cmd += "='";
+      for (char c : value) {
+        if (c == '\'')
+          cmd += "'\\''";
+        else
+          cmd += c;
+      }
+      cmd += '\'';
+    }
+    if (cmd.empty())
+      return;
+    Command c(commands->front().output);
+    c.cmd = cmd;
+    c.echo = false;
+    c.force_no_subshell = true;
+    commands->insert(commands->begin(), c);
   }
 
   std::string_view TranslateCommand(const char* in, std::string* cmd_buf) {
@@ -481,10 +510,10 @@ class NinjaGenerator {
       if (cmd_buf.size() > 100 * 1000) {
         out << " rspfile = $out.rsp\n";
         out << " rspfile_content = " << cmd_buf << "\n";
-        out << " command = " << shell_ << " $out.rsp\n";
+        out << " command = " << nn.shell << " $out.rsp\n";
       } else {
         EscapeShell(&cmd_buf);
-        out << " command = " << shell_ << ' ' << shell_flags_ << " \""
+        out << " command = " << nn.shell << ' ' << shell_flags_ << " \""
             << cmd_buf << "\"\n";
       }
       if (node->is_restat) {
@@ -771,7 +800,6 @@ class NinjaGenerator {
   Evaluator* ev_;
   SymbolSet done_;
   int rule_id_;
-  const std::string shell_;
   const std::string shell_flags_;
   std::map<std::string, std::string> used_envs_;
   const std::string kati_binary_;

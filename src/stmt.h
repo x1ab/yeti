@@ -77,6 +77,7 @@ struct RuleStmt : public Stmt {
   Value* lhs;
   enum { SEP_NULL, SEP_SEMICOLON, SEP_EQ, SEP_FINALEQ } sep;
   Value* rhs;
+  std::string_view orig_rhs;
 
   virtual ~RuleStmt();
 

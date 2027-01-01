@@ -471,27 +471,40 @@ class DepBuilder {
       if (!vars) {
         continue;
       }
-      auto var = vars->Lookup(implicit_outputs_var_name_);
-      if (var->IsDefined()) {
-        std::string implicit_outputs;
-        var->Eval(ev_, &implicit_outputs);
-
-        for (std::string_view output : WordScanner(implicit_outputs)) {
-          Symbol sym = Intern(TrimLeadingCurdir(output));
-          rules_[sym].SetImplicitOutput(sym, p.first, &p.second);
-          p.second.AddImplicitOutput(sym, &rules_[sym]);
-        }
+      Var* implicit_outputs_var = vars->Lookup(implicit_outputs_var_name_);
+      Var* validations_var = vars->Lookup(validations_var_name_);
+      if (!implicit_outputs_var->IsDefined() && !validations_var->IsDefined()) {
+        continue;
       }
 
-      var = vars->Lookup(validations_var_name_);
-      if (var->IsDefined()) {
-        std::string validations;
-        var->Eval(ev_, &validations);
+      // These change the graph, so the variables that would be inherited from a
+      // parent target aren't known yet, only the target's own ones.
+      DepNode n(p.first, false, false, false);
+      p.second.FillDepNode(p.first, NULL, &n);
+      std::string implicit_outputs;
+      std::string validations;
+      {
+        cur_rule_vars_.reset(new Vars);
+        ev_->set_current_scope(cur_rule_vars_.get());
+        ScopedVars sv;
+        ApplyRuleVars({vars}, false, NULL, &n, &sv);
+        n.rule_vars = cur_rule_vars_.get();
+        ScopedTarget target(ev_, n);
+        implicit_outputs_var->Eval(ev_, &implicit_outputs);
+        validations_var->Eval(ev_, &validations);
+        RestoreVars(&sv);
+      }
+      ev_->set_current_scope(NULL);
+      cur_rule_vars_.reset(NULL);
 
-        for (std::string_view validation : WordScanner(validations)) {
-          Symbol sym = Intern(TrimLeadingCurdir(validation));
-          p.second.AddValidation(sym);
-        }
+      for (std::string_view output : WordScanner(implicit_outputs)) {
+        Symbol sym = Intern(TrimLeadingCurdir(output));
+        rules_[sym].SetImplicitOutput(sym, p.first, &p.second);
+        p.second.AddImplicitOutput(sym, &rules_[sym]);
+      }
+      for (std::string_view validation : WordScanner(validations)) {
+        Symbol sym = Intern(TrimLeadingCurdir(validation));
+        p.second.AddValidation(sym);
       }
     }
   }
@@ -620,34 +633,109 @@ class DepBuilder {
     return true;
   }
 
-  Vars* MergeImplicitRuleVars(Symbol output, Vars* vars) {
-    auto found = rule_vars_.find(output);
-    if (found == rule_vars_.end())
-      return vars;
-    if (vars == NULL)
-      return found->second;
-    // TODO: leak.
-    Vars* r = new Vars(*found->second);
-    for (auto p : *vars) {
-      (*r)[p.first] = p.second;
+  // Adds variables with a lower priority than those already in |layers|.
+  void AddRuleVars(Symbol output, std::vector<Vars*>* layers) {
+    if (Vars* vars = LookupRuleVars(output))
+      layers->insert(layers->begin(), vars);
+  }
+
+  // Applies a target- or pattern-specific variable on the one it would hide:
+  // that can be from a pattern, inherited from a parent target, or global.
+  // Returns the one to be used, which can be either of them, or a new one.
+  Var* CombineVars(Symbol name,
+                   Var* old_var,
+                   Var* var,
+                   Frame* frame,
+                   const Loc& loc) {
+    // Like in GNU make, only `override' wins over the command line.
+    Var* global = name.PeekGlobalVar();
+    if (global->Origin() == VarOrigin::COMMAND_LINE &&
+        var->Origin() != VarOrigin::OVERRIDE)
+      return global;
+
+    if (!old_var->IsDefined())
+      return var;
+    if (var->op() == AssignOp::QUESTION_EQ)
+      return old_var;
+    if (var->op() != AssignOp::PLUS_EQ)
+      return var;
+
+    // TODO: This has a leak.
+    // The variables set with += are always recursive, see EvalRHS().
+    const RecursiveVar* v = static_cast<RecursiveVar*>(var);
+    const RecursiveVar* old_rec = dynamic_cast<RecursiveVar*>(old_var);
+    Var* result = new RecursiveVar(
+        new AppendedValue(loc, old_rec ? old_rec->v_ : NULL,
+                          old_rec ? "" : old_var->Eval(ev_), v->v_),
+        var->Origin(), frame, loc, v->orig_);
+    if (var->Export() || old_var->Export())
+      result->SetExport();
+    return result;
+  }
+
+  typedef std::vector<std::unique_ptr<ScopedVar>> ScopedVars;
+
+  static void RestoreVars(ScopedVars* sv) {
+    // The same variable can be there more than once, so the order matters.
+    while (!sv->empty())
+      sv->pop_back();
+  }
+
+  static bool HasPrivateVars(const std::vector<Vars*>& layers) {
+    for (const Vars* vars : layers) {
+      for (const auto& p : *vars) {
+        if (p.second->Private())
+          return true;
+      }
     }
-    return r;
+    return false;
+  }
+
+  // Adds the variables of a target to the current ones, until RestoreVars().
+  void ApplyRuleVars(const std::vector<Vars*>& layers,
+                     bool skip_private,
+                     Frame* frame,
+                     DepNode* n,
+                     ScopedVars* sv) {
+    for (const Vars* vars : layers) {
+      for (const auto& [name, var] : *vars) {
+        CHECK(var);
+        if (name == implicit_outputs_var_name_ ||
+            name == validations_var_name_ || (skip_private && var->Private()))
+          continue;
+
+        Var** node_var = name == depfile_var_name_      ? &n->depfile_var
+                         : name == ninja_pool_var_name_ ? &n->ninja_pool_var
+                         : name == tags_var_name_       ? &n->tags_var
+                                                        : NULL;
+        if (node_var) {
+          *node_var =
+              CombineVars(name, *node_var ? *node_var : ev_->LookupVar(name),
+                          var, frame, n->loc);
+          continue;
+        }
+
+        Var* old_var = ev_->LookupVar(name);
+        Var* new_var = CombineVars(name, old_var, var, frame, n->loc);
+        if (new_var != old_var)
+          sv->emplace_back(new ScopedVar(cur_rule_vars_.get(), name, new_var));
+      }
+    }
   }
 
   bool PickRule(Symbol output,
                 DepNode* n,
                 const RuleMerger** out_rule_merger,
                 std::shared_ptr<Rule>* pattern_rule,
-                Vars** out_var) {
+                std::vector<Vars*>* layers) {
     const RuleMerger* rule_merger = LookupRuleMerger(output);
-    Vars* vars = LookupRuleVars(output);
     *out_rule_merger = rule_merger;
-    *out_var = vars;
+    layers->clear();
+    AddRuleVars(output, layers);
     if (rule_merger && rule_merger->primary_rule) {
       for (auto implicit_output : rule_merger->implicit_outputs) {
-        vars = MergeImplicitRuleVars(implicit_output.first, vars);
+        AddRuleVars(implicit_output.first, layers);
       }
-      *out_var = vars;
       return true;
     }
 
@@ -660,8 +748,7 @@ class DepBuilder {
         return true;
       }
       CHECK((*pattern_rule)->output_patterns.size() == 1);
-      vars = MergeImplicitRuleVars((*pattern_rule)->output_patterns[0], vars);
-      *out_var = vars;
+      AddRuleVars((*pattern_rule)->output_patterns[0], layers);
       return true;
     }
 
@@ -683,10 +770,9 @@ class DepBuilder {
       *pattern_rule = irule;
       if (rule_merger != nullptr)
         return true;
-      if (vars) {
+      if (!layers->empty()) {
         CHECK(irule->outputs.size() == 1);
-        vars = MergeImplicitRuleVars(irule->outputs[0], vars);
-        *out_var = vars;
+        AddRuleVars(irule->outputs[0], layers);
       }
       return true;
     }
@@ -712,15 +798,15 @@ class DepBuilder {
 
     const RuleMerger* rule_merger = nullptr;
     std::shared_ptr<Rule> pattern_rule;
-    Vars* vars;
-    if (!PickRule(output, n, &rule_merger, &pattern_rule, &vars)) {
+    std::vector<Vars*> layers;
+    if (!PickRule(output, n, &rule_merger, &pattern_rule, &layers)) {
       return n;
     }
     if (rule_merger && rule_merger->parent) {
       output = rule_merger->parent_sym;
       done_[output] = n;
       n->output = output;
-      if (!PickRule(output, n, &rule_merger, &pattern_rule, &vars)) {
+      if (!PickRule(output, n, &rule_merger, &pattern_rule, &layers)) {
         return n;
       }
     }
@@ -730,46 +816,21 @@ class DepBuilder {
     else
       RuleMerger().FillDepNode(output, pattern_rule.get(), n);
 
-    std::vector<std::unique_ptr<ScopedVar>> sv;
+    ScopedVars sv;
     ScopedFrame frame(ev_->Enter(FrameType::DEPENDENCY, output.str(), n->loc));
-
-    if (vars) {
-      for (const auto& p : *vars) {
-        Symbol name = p.first;
-        Var* var = p.second;
-        CHECK(var);
-        Var* new_var = var;
-        if (var->op() == AssignOp::PLUS_EQ) {
-          Var* old_var = ev_->LookupVar(name);
-          if (old_var->IsDefined()) {
-            // TODO: This has a leak.
-            // The variables set with += are always recursive, see EvalRHS().
-            const RecursiveVar* v = static_cast<RecursiveVar*>(var);
-            const RecursiveVar* old_rec = dynamic_cast<RecursiveVar*>(old_var);
-            new_var = new RecursiveVar(
-                new AppendedValue(n->loc, old_rec ? old_rec->v_ : NULL,
-                                  old_rec ? "" : old_var->Eval(ev_), v->v_),
-                old_var->Origin(), frame.Current(), n->loc, v->orig_);
-          }
-        } else if (var->op() == AssignOp::QUESTION_EQ) {
-          Var* old_var = ev_->LookupVar(name);
-          if (old_var->IsDefined()) {
-            continue;
-          }
-        }
-
-        if (name == depfile_var_name_) {
-          n->depfile_var = new_var;
-        } else if (name == implicit_outputs_var_name_) {
-        } else if (name == validations_var_name_) {
-        } else if (name == ninja_pool_var_name_) {
-          n->ninja_pool_var = new_var;
-        } else if (name == tags_var_name_) {
-          n->tags_var = new_var;
-        } else {
-          sv.emplace_back(new ScopedVar(cur_rule_vars_.get(), name, new_var));
-        }
+    ApplyRuleVars(layers, false, frame.Current(), n, &sv);
+    if (!cur_rule_vars_->empty()) {
+      n->rule_vars = new Vars;
+      for (auto p : *cur_rule_vars_) {
+        n->rule_vars->insert(p);
       }
+    }
+
+    // The prerequisites don't inherit the private variables.
+    if (HasPrivateVars(layers)) {
+      RestoreVars(&sv);
+      DepNode unused(*n);
+      ApplyRuleVars(layers, true, frame.Current(), &unused, &sv);
     }
 
     if (g_flags.warn_phony_looks_real && n->is_phony &&
@@ -929,14 +990,7 @@ class DepBuilder {
 
     n->has_rule = true;
     n->is_default_target = first_rule_ == output;
-    if (cur_rule_vars_->empty()) {
-      n->rule_vars = NULL;
-    } else {
-      n->rule_vars = new Vars;
-      for (auto p : *cur_rule_vars_) {
-        n->rule_vars->insert(p);
-      }
-    }
+    RestoreVars(&sv);
 
     return n;
   }

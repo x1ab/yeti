@@ -51,6 +51,7 @@ class Var : public Evaluable {
   virtual const char* Flavor() const = 0;
 
   VarOrigin Origin() const { return origin_; }
+  void SetOrigin(VarOrigin origin) { origin_ = origin; }
   Frame* Definition() const { return definition_; }
 
   virtual bool IsDefined() const { return true; }
@@ -72,6 +73,13 @@ class Var : public Evaluable {
 
   bool SelfReferential() const { return self_referential_; }
   void SetSelfReferential() { self_referential_ = true; }
+
+  // Modifiers of target-specific variables: exported to the recipe, and not
+  // inherited by the prerequisites.
+  bool Export() const { return export_; }
+  void SetExport() { export_ = true; }
+  bool Private() const { return private_; }
+  void SetPrivate() { private_ = true; }
 
   const std::vector<std::string>& VisibilityPrefix() const {
     return visibility_prefix_;
@@ -97,13 +105,15 @@ class Var : public Evaluable {
   Frame* definition_;
 
  private:
-  const VarOrigin origin_;
+  VarOrigin origin_;
 
   AssignOp assign_op_;
   bool readonly_ : 1;
   bool deprecated_ : 1;
   bool obsolete_ : 1;
   bool self_referential_ : 1;
+  bool export_ : 1;
+  bool private_ : 1;
 
   const char* diagnostic_message_text() const;
 
@@ -253,6 +263,18 @@ class ScopedVar {
   Vars* vars_;
   Var* orig_;
   Vars::iterator iter_;
+};
+
+// A loop variable or a function argument. It hides both the global variable and
+// that of the current target with the same name.
+class ScopedLocalVar {
+ public:
+  // Does not take ownership of |var|.
+  ScopedLocalVar(Evaluator* ev, Symbol name, Var* var);
+
+ private:
+  ScopedGlobalVar global_;
+  std::unique_ptr<ScopedVar> target_;
 };
 
 #endif  // VAR_H_

@@ -449,6 +449,14 @@ target specific variables and some special variables (e.g., $< and $@) should be
 considered. *command.cc* is handling them. This file is used by both the
 executor and the ninja generator.
 
+Anything else that belongs to a target (e.g. its *SHELL*, its exported
+variables, or *.KATI_DEPFILE*) must be evaluated the same way: while a
+*ScopedTarget* (see *eval.h*) exists, everything is seen as from the recipe of
+that target. Loop variables and the arguments of *$(call)* hide even those (see
+*ScopedLocalVar* in *var.h*). The values from the target itself, the matching
+pattern, the parent targets and the global ones are put together in *dep.cc*
+(*CombineVars*).
+
 Evaluation at this stage is tricky when both *+=* and target specific variables
 are involved. Here is an example code:
 

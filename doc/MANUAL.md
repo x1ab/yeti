@@ -32,9 +32,13 @@ There are two modes:
   | `.kati_stamp` | What the result depends on, for `--regen` |
 
   Run `./ninja.sh` instead of plain `ninja` if the makefile exports anything, as `build.ninja` itself doesn't
-  have those variables.
+  have those variables (only the target-specific ones).
 
 In a makefile, `ifdef KATI` tells Yeti from GNU make.
+
+Like in GNU make, a `VAR=value` on the command line wins over every assignment in the makefile, including the
+target-specific ones and `+=`, except for those with `override`. **The original `kati` is different:** there,
+the target-specific values win, and `+=` adds to the value from the command line.
 
 
 ## Command line options
@@ -157,6 +161,10 @@ main.o: .KATI_DEPFILE := main.d
 main.o: main.c
 	$(CC) -MMD -MF main.d -c -o $@ $<
 ```
+
+Like in the recipe, the values can use the automatic variables and the other variables of the target. But as
+`.KATI_IMPLICIT_OUTPUTS` and `.KATI_VALIDATIONS` change what depends on what, the ones inherited from another
+target don't work there: those are not known yet.
 
 | Variable | |
 |---|---|

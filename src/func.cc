@@ -26,9 +26,11 @@
 static char* realpath(const char* path, char* resolved_path) {
   char* res = _fullpath(resolved_path, path, PATH_MAX);
   if (res) {
-    // Normalize '\' to '/' so Make path functions don't treat backslashes as escapes
+    // Normalize '\' to '/' so Make path functions don't treat backslashes as
+    // escapes
     for (char* p = res; *p; ++p) {
-      if (*p == '\\') *p = '/';
+      if (*p == '\\')
+        *p = '/';
     }
   }
   return res;
@@ -753,7 +755,7 @@ void CallFunc(const std::vector<Value*>& args, Evaluator* ev, std::string* s) {
     av.emplace_back(std::make_unique<SimpleVar>(
         args[i]->Eval(ev), VarOrigin::AUTOMATIC, nullptr, Loc()));
   }
-  std::vector<std::unique_ptr<ScopedGlobalVar>> sv;
+  std::vector<std::unique_ptr<ScopedLocalVar>> sv;
   for (size_t i = 1;; i++) {
     std::string s;
     Symbol tmpvar_name_sym;
@@ -764,7 +766,7 @@ void CallFunc(const std::vector<Value*>& args, Evaluator* ev, std::string* s) {
       tmpvar_name_sym = Intern(s);
     }
     if (i < args.size()) {
-      sv.emplace_back(new ScopedGlobalVar(tmpvar_name_sym, av[i - 1].get()));
+      sv.emplace_back(new ScopedLocalVar(ev, tmpvar_name_sym, av[i - 1].get()));
     } else {
       // We need to blank further automatic vars
       Var* v = ev->LookupVar(tmpvar_name_sym);
@@ -774,7 +776,7 @@ void CallFunc(const std::vector<Value*>& args, Evaluator* ev, std::string* s) {
         break;
 
       av.emplace_back(new SimpleVar("", VarOrigin::AUTOMATIC, nullptr, Loc()));
-      sv.emplace_back(new ScopedGlobalVar(tmpvar_name_sym, av[i - 1].get()));
+      sv.emplace_back(new ScopedLocalVar(ev, tmpvar_name_sym, av[i - 1].get()));
     }
   }
 
@@ -798,7 +800,7 @@ void ForeachFunc(const std::vector<Value*>& args,
   for (std::string_view tok : WordScanner(list)) {
     std::unique_ptr<SimpleVar> v(
         new SimpleVar(std::string(tok), VarOrigin::AUTOMATIC, nullptr, Loc()));
-    ScopedGlobalVar sv(Intern(varname), v.get());
+    ScopedLocalVar sv(ev, Intern(varname), v.get());
     ww.MaybeAddSeparator();
     args[2]->Eval(ev, s);
   }
@@ -816,7 +818,7 @@ void ForeachWithSepFunc(const std::vector<Value*>& args,
   for (std::string_view tok : WordScanner(list)) {
     std::unique_ptr<SimpleVar> v(
         new SimpleVar(std::string(tok), VarOrigin::AUTOMATIC, nullptr, Loc()));
-    ScopedGlobalVar sv(Intern(varname), v.get());
+    ScopedLocalVar sv(ev, Intern(varname), v.get());
     ww.MaybeAddSeparator(separator);
     args[3]->Eval(ev, s);
   }

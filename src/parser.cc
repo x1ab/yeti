@@ -199,8 +199,8 @@ class Parser {
       ParseExprOpt opt = rule_stmt->sep == RuleStmt::SEP_SEMICOLON
                              ? ParseExprOpt::COMMAND
                              : ParseExprOpt::NORMAL;
-      rule_stmt->rhs =
-          ParseExpr(&mutable_loc, TrimLeftSpace(line.substr(found + 1)), opt);
+      rule_stmt->orig_rhs = TrimLeftSpace(line.substr(found + 1));
+      rule_stmt->rhs = ParseExpr(&mutable_loc, rule_stmt->orig_rhs, opt);
     } else {
       rule_stmt->lhs = ParseExpr(&mutable_loc, line);
       rule_stmt->sep = RuleStmt::SEP_NULL;
