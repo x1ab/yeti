@@ -295,7 +295,7 @@ class ScopedVar {
  private:
   Vars* vars_;
   Var* orig_;
-  Vars::iterator iter_;
+  Symbol name_;
 };
 
 // A loop variable or a function argument. It hides both the global variable and
