@@ -463,6 +463,9 @@ void Evaluator::EvalRuleSpecificAssign(const std::vector<Symbol>& targets,
   assign.is_export = stmt->is_export;
   assign.is_private = stmt->is_private;
   assign.is_final = (stmt->sep == RuleStmt::SEP_FINALEQ);
+  const Var* global = assign.name.PeekGlobalVar();
+  if (global->Origin() == VarOrigin::COMMAND_LINE)
+    assign.command_line = global->Copy();
   if (rhs_string.empty()) {
     assign.rhs = stmt->rhs ? stmt->rhs : Value::NewLiteral("");
     assign.orig_rhs = stmt->orig_rhs;
@@ -516,14 +519,12 @@ void Evaluator::AssignTargetVar(const TargetAssign& assign, Vars* vars) {
     bool needs_assign;
     Var* var = EvalRHS(assign.name, assign.rhs, assign.orig_rhs, assign.op,
                        assign.is_override, &needs_assign);
-    const Var* global = assign.name.PeekGlobalVar();
-    if (global->Origin() == VarOrigin::COMMAND_LINE &&
-        var->Origin() == VarOrigin::FILE) {
+    if (assign.command_line && var->Origin() == VarOrigin::FILE) {
       // The command line wins. This must be decided now, as the value can
       // already be used (or appended to, with `override') by the next line.
       if (needs_assign)
         delete var;
-      var = global->Copy();
+      var = assign.command_line->Copy();
       needs_assign = true;
       op = AssignOp::EQ;
     }

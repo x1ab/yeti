@@ -129,6 +129,9 @@ struct TargetAssign {
   bool is_export;
   bool is_private;
   bool is_final;
+  // The value of the same variable from the command line, if any, as that can
+  // win over this one.
+  const Var* command_line = nullptr;
 };
 
 class Evaluator {
