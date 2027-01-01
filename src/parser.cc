@@ -67,7 +67,6 @@ class Parser {
       std::string_view line(buf_.data() + l_, e - l_);
       if (!line.empty() && line.back() == '\r')
         line.remove_suffix(1);
-      orig_line_with_directives_ = line;
       ParseLine(line);
       if (!fixed_lineno_)
         loc_.lineno += lf_cnt - 1;
@@ -119,31 +118,67 @@ class Parser {
     return ::FindEndOfLine(buf_, l_, lf_cnt);
   }
 
-  Value* ParseExpr(Loc* loc,
-                   std::string_view s,
-                   ParseExprOpt opt = ParseExprOpt::NORMAL) {
-    return ::ParseExpr(loc, s, opt);
-  }
-
-  // Also returns the original text for $(value), which has no comment.
-  Value* ParseRhs(Loc* loc,
-                  std::string_view s,
-                  std::string_view* orig) {
-    size_t unused;
-    size_t comment = s.size();
-    Value* v = ParseExprImpl(loc, s, NULL, ParseExprOpt::NORMAL, &unused, false,
-                             &comment);
-    *orig = s.substr(0, comment);
-    if (orig->find("\\#") != std::string_view::npos) {
-      std::string buf;
-      for (size_t i = 0; i < orig->size(); i++) {
-        if ((*orig)[i] != '\\' || i + 1 == orig->size() ||
-            (*orig)[i + 1] != '#')
-          buf += (*orig)[i];
-      }
-      *orig = Intern(buf).str();
+  // Joins the continued lines, removes the comment, and replaces `\#' with `#'.
+  // This is the first step for every line that's not a recipe, so nothing else
+  // needs to know about these.
+  std::string_view NormalizeLine(std::string_view line) {
+    const bool is_directive =
+        make_directives_.count(GetDirective(TrimLeftSpace(line)));
+    size_t end = FindThreeOutsideParen(line, '#', '=', ';');
+    bool has_comment = false;
+    if (end == std::string::npos || line[end] != ';' || is_directive) {
+      end = FindOutsideParen(line, '#');
+      has_comment = end != std::string::npos;
+      line = line.substr(0, end);
+      end = line.size();
     }
-    return v;
+    // Otherwise the rest is a recipe.
+    if (line.substr(0, end).find('\\') == std::string_view::npos)
+      return line;
+
+    // Like in GNU make 4.2.1, `\#' is not replaced inside $(...) in rules.
+    const size_t sep = FindThreeOutsideParen(line, ':', '=', ';');
+    const bool replace_in_ref =
+        is_directive ||
+        (sep != std::string::npos &&
+         (line[sep] == '=' || line.substr(sep, 2) == ":=" ||
+          line.substr(sep, 3) == "::="));
+
+    std::string buf;
+    size_t ref_end = 0;
+    for (size_t i = 0; i < end; i++) {
+      if (line[i] == '$' && i >= ref_end && i + 1 < end) {
+        ref_end = SkipReference(line, i);
+        buf += line[i++];
+      }
+      if (line[i] != '\\') {
+        buf += line[i];
+        continue;
+      }
+
+      size_t next = line.find_first_not_of('\\', i);
+      next = std::min(next, end);
+      const size_t count = next - i;
+      const std::string_view rest = line.substr(next, end - next);
+      if (count % 2 && (HasPrefix(rest, "\n") || HasPrefix(rest, "\r\n"))) {
+        buf.append(count / 2, '\\');
+        buf.resize(TrimRightSpace(buf).size());
+        buf += ' ';
+        next = line.find_first_not_of(" \t", line.find('\n', next) + 1);
+        next = std::min(next, end);
+      } else if (count % 2 && HasPrefix(rest, "#") &&
+                 (i >= ref_end || replace_in_ref)) {
+        buf.append(count / 2, '\\');
+        buf += '#';
+        next++;
+      } else {
+        // Before a comment, a backslash is quoted, too.
+        buf.append(rest.empty() && has_comment ? count / 2 : count, '\\');
+      }
+      i = next - 1;
+    }
+    buf += line.substr(end);
+    return Intern(buf).str();
   }
 
   void ParseLine(std::string_view line) {
@@ -168,11 +203,10 @@ class Parser {
       return;
     }
 
+    line = NormalizeLine(line);
+    orig_line_with_directives_ = line;
     line = TrimLeftSpace(line);
     if (line.empty())
-      return;
-
-    if (line[0] == '#')
       return;
 
     if (IsSkipping()) {
@@ -187,17 +221,7 @@ class Parser {
     ParseRuleOrAssign(line);
   }
 
-  // Removes the comment, except if it's after a `;', as that may be for the
-  // shell.
-  static std::string_view RemoveCommentBeforeRecipe(std::string_view line) {
-    size_t i = FindTwoOutsideParen(line, '#', ';');
-    if (i == std::string::npos || line[i] == ';')
-      return line;
-    return line.substr(0, i);
-  }
-
   void ParseRuleOrAssign(std::string_view line) {
-    line = RemoveCommentBeforeRecipe(line);
     size_t sep = FindThreeOutsideParen(line, ':', '=', ';');
     if (sep == std::string::npos || line[sep] == ';') {
       ParseRule(line, std::string::npos);
@@ -223,7 +247,7 @@ class Parser {
       if (sep != std::string::npos) {
         sep += line.data() - orig_line_with_directives_.data();
       }
-      line = RemoveCommentBeforeRecipe(orig_line_with_directives_);
+      line = orig_line_with_directives_;
     }
 
     line = TrimLeftSpace(line);
@@ -277,10 +301,10 @@ class Parser {
       std::string_view rhs = TrimLeftSpace(line.substr(found + 1));
       if (rule_stmt->sep == RuleStmt::SEP_SEMICOLON) {
         rule_stmt->rhs = ParseRecipe(&mutable_loc, rhs);
-        rule_stmt->orig_rhs = rhs;
       } else {
-        rule_stmt->rhs = ParseRhs(&mutable_loc, rhs, &rule_stmt->orig_rhs);
+        rule_stmt->rhs = ParseExpr(&mutable_loc, rhs);
       }
+      rule_stmt->orig_rhs = rhs;
     } else {
       rule_stmt->lhs = ParseExpr(&mutable_loc, line);
       rule_stmt->sep = RuleStmt::SEP_NULL;
@@ -359,7 +383,8 @@ class Parser {
     Loc mutable_loc(loc_);
     stmt->set_loc(loc_);
     stmt->lhs = ParseExpr(&mutable_loc, lhs);
-    stmt->rhs = ParseRhs(&mutable_loc, rhs, &stmt->orig_rhs);
+    stmt->rhs = ParseExpr(&mutable_loc, rhs);
+    stmt->orig_rhs = rhs;
     stmt->op = op;
     stmt->directive = current_directive_;
     stmt->is_final = is_final;
@@ -419,7 +444,7 @@ class Parser {
     }
 
     std::string_view rest = TrimRightSpace(
-        RemoveComment(TrimLeftSpace(line.substr(sizeof("endef") - 1))));
+        TrimLeftSpace(NormalizeLine(line).substr(sizeof("endef") - 1)));
     if (IsSkipping()) {
       define_name_ = std::string_view();
       return;
@@ -436,7 +461,7 @@ class Parser {
     std::string_view rhs;
     if (define_start_)
       rhs = buf_.substr(define_start_, l_ - define_start_ - 1);
-    stmt->rhs = ParseExpr(&mutable_loc, rhs, ParseExprOpt::DEFINE);
+    stmt->rhs = ParseExpr(&mutable_loc, rhs);
     stmt->orig_rhs = rhs;
     stmt->op = define_op_;
     stmt->directive = current_directive_;
@@ -609,13 +634,6 @@ class Parser {
     return true;
   }
 
-  std::string_view RemoveComment(std::string_view line) {
-    size_t i = FindOutsideParen(line, '#');
-    if (i == std::string::npos)
-      return line;
-    return line.substr(0, i);
-  }
-
   std::string_view GetDirective(std::string_view line) {
     if (line.size() < shortest_directive_len_)
       return std::string_view();
@@ -631,8 +649,7 @@ class Parser {
     if (found == directive_map.end())
       return false;
 
-    std::string_view rest =
-        RemoveComment(TrimLeftSpace(line.substr(directive.size())));
+    std::string_view rest = TrimLeftSpace(line.substr(directive.size()));
     // After these, it can be the end of a value.
     if (directive != "override" && directive != "export")
       rest = TrimRightSpace(rest);

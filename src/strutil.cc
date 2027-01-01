@@ -354,6 +354,20 @@ void AbsPath(std::string_view s, std::string* o) {
   NormalizePath(o);
 }
 
+size_t SkipReference(std::string_view s, size_t i) {
+  const char open = s[++i];
+  if (open == '(' || open == '{') {
+    const char close = open == '(' ? ')' : '}';
+    for (int depth = 1; depth > 0 && ++i < s.size();) {
+      if (s[i] == open)
+        depth++;
+      else if (s[i] == close)
+        depth--;
+    }
+  }
+  return std::min(i + 1, s.size());
+}
+
 // Only skips the variable references. Other parentheses are ordinary characters,
 // like in GNU make.
 template <typename Cond>
@@ -365,18 +379,8 @@ size_t FindOutsideParenImpl(std::string_view s, Cond cond) {
     if (cond(c) && (!prev_backslash || c == ' ' || c == '\t'))
       return i;
     prev_backslash = c == '\\' && !prev_backslash;
-    if (c != '$' || i + 1 == s.size())
-      continue;
-    const char open = s[++i];
-    if (open != '(' && open != '{')
-      continue;
-    const char close = open == '(' ? ')' : '}';
-    for (int depth = 1; depth > 0 && ++i < s.size();) {
-      if (s[i] == open)
-        depth++;
-      else if (s[i] == close)
-        depth--;
-    }
+    if (c == '$' && i + 1 < s.size())
+      i = SkipReference(s, i) - 1;
   }
   return std::string::npos;
 }

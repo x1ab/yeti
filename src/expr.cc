@@ -361,10 +361,6 @@ static void ReportSyntaxError(const Loc& loc, const std::string& msg) {
   }
 }
 
-bool ShouldHandleComments(ParseExprOpt opt) {
-  return opt != ParseExprOpt::DEFINE && opt != ParseExprOpt::COMMAND;
-}
-
 void ParseFunc(Loc* loc,
                Func* f,
                std::string_view s,
@@ -550,8 +546,7 @@ Value* ParseExprImpl(Loc* loc,
                      const char* terms,
                      ParseExprOpt opt,
                      size_t* index_out,
-                     bool trim_right_space,
-                     size_t* comment_out) {
+                     bool trim_right_space) {
   Loc list_loc = *loc;
 
   if (!s.empty() && s.back() == '\r')
@@ -568,20 +563,6 @@ Value* ParseExprImpl(Loc* loc,
     char c = s[i];
     if (terms && strchr(terms, c) && !save_paren) {
       break;
-    }
-
-    // Handle a comment.
-    if (!terms && c == '#' && ShouldHandleComments(opt)) {
-      if (i > b)
-        list.push_back(new Literal(s.substr(b, i - b)));
-      if (comment_out)
-        *comment_out = i;
-      bool was_backslash = false;
-      for (; i < s.size() && !(s[i] == '\n' && !was_backslash); i++) {
-        was_backslash = !was_backslash && s[i] == '\\';
-      }
-      *index_out = i;
-      return Value::NewExpr(item_loc, &list);
     }
 
     if (c == '$') {
@@ -639,12 +620,6 @@ Value* ParseExprImpl(Loc* loc,
       char n = s[i + 1];
       if (n == '\\') {
         i++;
-        continue;
-      }
-      if (n == '#' && ShouldHandleComments(opt)) {
-        list.push_back(new Literal(s.substr(b, i - b)));
-        i++;
-        b = i;
         continue;
       }
       if (n == '\r' || n == '\n') {

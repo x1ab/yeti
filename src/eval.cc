@@ -291,7 +291,7 @@ Var* Evaluator::EvalRHS(Symbol lhs,
       EvalShell(rhs_v, this, &output);
       orig_rhs = Intern(output).str();
       Loc mutable_loc(loc_);
-      rhs_v = ParseExpr(&mutable_loc, orig_rhs, ParseExprOpt::DEFINE);
+      rhs_v = ParseExpr(&mutable_loc, orig_rhs);
       result = new RecursiveVar(rhs_v, origin, current_frame, loc_, orig_rhs);
       break;
     }
@@ -474,7 +474,7 @@ void Evaluator::EvalRuleSpecificAssign(const std::vector<Symbol>& targets,
     // Keep it, as it may only be in a temporary string.
     assign.orig_rhs = Intern(rhs_string).str();
     Loc mutable_loc(loc_);
-    assign.rhs = ParseExpr(&mutable_loc, assign.orig_rhs, ParseExprOpt::DEFINE);
+    assign.rhs = ParseExpr(&mutable_loc, assign.orig_rhs);
     if (stmt->rhs) {
       assign.rhs = Value::NewExpr(loc_, assign.rhs, Value::NewLiteral(" ; "),
                                   stmt->rhs);
