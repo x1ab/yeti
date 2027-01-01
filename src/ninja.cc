@@ -142,6 +142,9 @@ struct NinjaNode {
   const DepNode* node;
   std::vector<Command> commands;
   int rule_id;
+  std::string depfile;
+  std::string pool;
+  std::string tags;
 };
 
 class NinjaGenerator {
@@ -210,6 +213,20 @@ class NinjaGenerator {
     nn.node = &node;
     nn.commands = ce_.Eval(node);
     nn.rule_id = nn.commands.empty() ? -1 : rule_id_++;
+
+    // These can have automatic variables, which are only valid for this node
+    // until the recipe of the next one is evaluated.
+    if (node.depfile_var && !nn.commands.empty()) {
+      node.depfile_var->Eval(ev_, &nn.depfile);
+    }
+    if (node.ninja_pool_var) {
+      node.ninja_pool_var->Eval(ev_, &nn.pool);
+    }
+    if (node.tags_var) {
+      node.tags_var->Eval(ev_, &nn.tags);
+    }
+    // Don't let $(info) etc. in them add commands to the next recipe.
+    ev_->clear_delayed_output_commands();
 
     for (auto const& [symbol, depnode] : node.deps) {
       PopulateNinjaNode(*depnode);
@@ -407,11 +424,11 @@ class NinjaGenerator {
     }
   }
 
-  bool GetDepfile(const DepNode* node,
+  bool GetDepfile(const NinjaNode& nn,
                   std::string* cmd_buf,
                   std::string* depfile) {
-    if (node->depfile_var) {
-      node->depfile_var->Eval(ev_, depfile);
+    if (nn.node->depfile_var) {
+      *depfile = nn.depfile;
       return true;
     }
     if (!g_flags.detect_depfiles)
@@ -426,9 +443,8 @@ class NinjaGenerator {
   void EmitDepfile(const NinjaNode& nn,
                    std::string* cmd_buf,
                    std::ostream& out) {
-    const DepNode* node = nn.node;
     std::string depfile;
-    if (!GetDepfile(node, cmd_buf, &depfile))
+    if (!GetDepfile(nn, cmd_buf, &depfile))
       return;
     out << " depfile = " << depfile << "\n";
     out << " deps = gcc\n";
@@ -535,14 +551,9 @@ class NinjaGenerator {
 
     out << "\n";
 
-    std::string pool;
-    if (node->ninja_pool_var) {
-      node->ninja_pool_var->Eval(ev_, &pool);
-    }
-
-    if (pool != "") {
-      if (pool != "none") {
-        out << " pool = " << pool << "\n";
+    if (nn.pool != "") {
+      if (nn.pool != "none") {
+        out << " pool = " << nn.pool << "\n";
       }
     } else if (g_flags.default_pool && rule_name != "phony") {
       out << " pool = " << g_flags.default_pool << "\n";
@@ -552,12 +563,8 @@ class NinjaGenerator {
     if (node->is_phony && g_flags.use_ninja_phony_output) {
       out << " phony_output = true\n";
     }
-    if (node->tags_var) {
-      std::string tags;
-      node->tags_var->Eval(ev_, &tags);
-      if (!tags.empty()) {
-        out << " tags = " << tags << "\n";
-      }
+    if (!nn.tags.empty()) {
+      out << " tags = " << nn.tags << "\n";
     }
     if (node->is_default_target) {
       std::unique_lock<std::mutex> lock(mu_);
