@@ -690,7 +690,8 @@ void Evaluator::EvalExport(const ExportStmt* stmt) {
       lhs = tok;
     } else if (equal_index == 0 ||
                (equal_index == 1 &&
-                (tok[0] == ':' || tok[0] == '?' || tok[0] == '+'))) {
+                (tok[0] == ':' || tok[0] == '?' || tok[0] == '+')) ||
+               tok.substr(0, 3) == "::=") {
       // Do not export tokens after an assignment.
       break;
     } else {

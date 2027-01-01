@@ -147,6 +147,8 @@ class Parser {
       ParseAssign(line, sep);
     } else if (sep + 1 < line.size() && line[sep + 1] == '=') {
       ParseAssign(line, sep + 1);
+    } else if (line.substr(sep, 3) == "::=") {
+      ParseAssign(line, sep + 2);
     } else if (line[sep] == ':') {
       ParseRule(line, sep);
     } else {
@@ -260,10 +262,6 @@ class Parser {
     } else if (sep != std::string::npos) {
       std::string_view rest;
       ParseAssignStatement(line, sep, &line, &rest, &define_op_);
-      if (define_op_ == AssignOp::COLON_EQ && !line.empty() &&
-          line.back() == ':') {  // `::=' is the same as `:='
-        line = TrimRightSpace(line.substr(0, line.size() - 1));
-      }
       if (!line.empty() && (line.back() == ':' || line.back() == '!')) {
         Error("*** unsupported assignment operator in `define' directive.");
       }
@@ -619,6 +617,8 @@ void ParseAssignStatement(std::string_view line,
   switch (line[sep - 1]) {
     case ':':
       lhs_end--;
+      if (lhs_end > 0 && line[lhs_end - 1] == ':')  // `::=' is the same as `:='
+        lhs_end--;
       *op = AssignOp::COLON_EQ;
       break;
     case '+':
