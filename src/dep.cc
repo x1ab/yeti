@@ -29,6 +29,7 @@
 #include "log.h"
 #include "rule.h"
 #include "stats.h"
+#include "stringprintf.h"
 #include "strutil.h"
 #include "symtab.h"
 #include "timeutil.h"
@@ -37,6 +38,49 @@
 namespace {
 
 static std::vector<std::unique_ptr<DepNode>> g_dep_node_pool;
+
+// The value of a target-specific variable set with +=: the old value, which can
+// be inherited or global, and the appended one. Both are expanded only when the
+// variable is used, except for the old value of a simple variable.
+class AppendedValue : public Value {
+ public:
+  // Does not take ownership of |old_value|, which is NULL for a simple variable
+  // (see |old_str| then), and |v|.
+  AppendedValue(const Loc& loc,
+                const Value* old_value,
+                const std::string& old_str,
+                const Value* v)
+      : Value(loc), old_value_(old_value), old_str_(old_str), v_(v) {}
+
+  virtual bool IsFunc(Evaluator* ev) const override {
+    return (old_value_ && old_value_->IsFunc(ev)) || v_->IsFunc(ev);
+  }
+
+  virtual void Eval(Evaluator* ev, std::string* s) const override {
+    ev->CheckStack();
+    const size_t orig_size = s->size();
+    if (old_value_) {
+      old_value_->Eval(ev, s);
+    } else {
+      *s += old_str_;
+    }
+    if (s->size() > orig_size)
+      *s += ' ';
+    v_->Eval(ev, s);
+  }
+
+  virtual std::string DebugString_() const override {
+    return StringPrintf(
+        "AppendedValue(%s, %s)",
+        old_value_ ? DebugString(old_value_).c_str() : old_str_.c_str(),
+        DebugString(v_).c_str());
+  }
+
+ private:
+  const Value* old_value_;
+  const std::string old_str_;
+  const Value* v_;
+};
 
 static Symbol ReplaceSuffix(Symbol s, Symbol newsuf) {
   std::string r{StripExt(s.str())};
@@ -698,14 +742,14 @@ class DepBuilder {
         if (var->op() == AssignOp::PLUS_EQ) {
           Var* old_var = ev_->LookupVar(name);
           if (old_var->IsDefined()) {
-            // TODO: This would be incorrect and has a leak.
-            std::shared_ptr<std::string> s = std::make_shared<std::string>();
-            old_var->Eval(ev_, s.get());
-            if (!s->empty())
-              *s += ' ';
-            new_var->Eval(ev_, s.get());
-            new_var =
-                new SimpleVar(*s, old_var->Origin(), frame.Current(), n->loc);
+            // TODO: This has a leak.
+            // The variables set with += are always recursive, see EvalRHS().
+            const RecursiveVar* v = static_cast<RecursiveVar*>(var);
+            const RecursiveVar* old_rec = dynamic_cast<RecursiveVar*>(old_var);
+            new_var = new RecursiveVar(
+                new AppendedValue(n->loc, old_rec ? old_rec->v_ : NULL,
+                                  old_rec ? "" : old_var->Eval(ev_), v->v_),
+                old_var->Origin(), frame.Current(), n->loc, v->orig_);
           }
         } else if (var->op() == AssignOp::QUESTION_EQ) {
           Var* old_var = ev_->LookupVar(name);
