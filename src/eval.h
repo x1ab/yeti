@@ -149,7 +149,23 @@ class Evaluator {
   void EvalAssign(const AssignStmt* stmt);
   void EvalRule(const RuleStmt* stmt);
   void EvalCommand(const CommandStmt* stmt);
-  void EvalIf(const IfStmt* stmt);
+  // Whether an indented line is a recipe.
+  bool IsInRule() const { return last_rule_; }
+
+  // A rule can't get its recipe from another file or $(eval).
+  class ScopedRead {
+   public:
+    explicit ScopedRead(Evaluator* ev) : ev_(ev), last_rule_(ev->last_rule_) {
+      ev_->last_rule_ = NULL;
+    }
+    ~ScopedRead() { ev_->last_rule_ = last_rule_; }
+
+   private:
+    Evaluator* ev_;
+    Rule* last_rule_;
+  };
+  // Returns if the condition is true.
+  bool EvalIf(const IfStmt* stmt);
   void EvalInclude(const IncludeStmt* stmt);
   void EvalExport(const ExportStmt* stmt);
   void Export(std::string_view names, bool is_export);

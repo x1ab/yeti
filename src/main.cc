@@ -102,7 +102,7 @@ extern "C" const char* __asan_default_options() {
 }
 
 static void ReadBootstrapMakefile(const std::vector<Symbol>& targets,
-                                  std::vector<Stmt*>* stmts) {
+                                  Evaluator* ev) {
   std::string bootstrap =
       ("CC?=cc\n"
 #if defined(__APPLE__)
@@ -151,7 +151,7 @@ static void ReadBootstrapMakefile(const std::vector<Symbol>& targets,
     CHECK(false);
   }
   bootstrap += StringPrintf("CURDIR:=%s\n", cwd);
-  Parse(Intern(bootstrap).str(), Loc("*bootstrap*", 0), stmts);
+  EvalText(Intern(bootstrap).str(), Loc("*bootstrap*", 0), ev);
 }
 
 static void SetVar(std::string_view l,
@@ -299,26 +299,17 @@ static int Run(const std::vector<Symbol>& targets,
   SegfaultHandler segfault(&ev);
 #endif
 
-  std::vector<Stmt*> bootstrap_asts;
-  ReadBootstrapMakefile(targets, &bootstrap_asts);
-
   {
     ScopedFrame frame(ev.Enter(FrameType::PHASE, "*bootstrap*", Loc()));
     ev.in_bootstrap();
-    for (Stmt* stmt : bootstrap_asts) {
-      LOG("%s", stmt->DebugString().c_str());
-      stmt->Eval(&ev);
-    }
+    ReadBootstrapMakefile(targets, &ev);
   }
 
   {
     ScopedFrame frame(ev.Enter(FrameType::PHASE, "*command line*", Loc()));
     ev.in_command_line();
     for (std::string_view l : cl_vars) {
-      std::vector<Stmt*> asts;
-      Parse(Intern(l).str(), Loc("*bootstrap*", 0), &asts);
-      CHECK(asts.size() == 1);
-      asts[0]->Eval(&ev);
+      EvalText(Intern(l).str(), Loc("*bootstrap*", 0), &ev);
     }
   }
   ev.in_toplevel_makefile();
@@ -332,15 +323,7 @@ static int Run(const std::vector<Symbol>& targets,
         MakefileCacheManager::Get().ReadMakefile(g_flags.makefile);
     if (!mk.Exists()) //!! Sz: #8
       ERROR("*** Couldn't open makefile '%s'.", g_flags.makefile);
-    for (Stmt* stmt : mk.stmts()) {
-      LOG("%s", stmt->DebugString().c_str());
-      stmt->Eval(&ev);
-    }
-  }
-
-  for (ParseErrorStmt* err : GetParseErrors()) {
-    WARN_LOC(err->loc(), "warning for parse error in an unevaluated line: %s",
-             err->msg.c_str());
+    EvalMakefile(mk, &ev);
   }
 
   if (g_flags.dump_include_graph != nullptr) {
@@ -393,8 +376,6 @@ static int Run(const std::vector<Symbol>& targets,
   ev.DumpStackStats();
   ev.Finish();
 
-  for (Stmt* stmt : bootstrap_asts)
-    delete stmt;
 
   return 0;
 }

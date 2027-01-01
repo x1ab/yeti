@@ -20,18 +20,12 @@
 #include <string>
 #include <vector>
 
-struct Stmt;
-
 class Makefile {
  public:
   explicit Makefile(const std::string& filename);
-  ~Makefile();
 
   const std::string& buf() const { return buf_; }
   const std::string& filename() const { return filename_; }
-
-  const std::vector<Stmt*>& stmts() const { return stmts_; }
-  std::vector<Stmt*>* mutable_stmts() { return &stmts_; }
 
   bool Exists() const { return exists_; }
   double mtime() const { return mtime_; }
@@ -40,7 +34,6 @@ class Makefile {
   std::string buf_;
   double mtime_;
   std::string filename_;
-  std::vector<Stmt*> stmts_;
   bool exists_;
 };
 

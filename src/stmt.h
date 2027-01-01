@@ -126,7 +126,6 @@ struct AssignStmt : public Stmt {
 
 struct CommandStmt : public Stmt {
   Value* expr;
-  std::string_view orig;
 
   virtual ~CommandStmt();
 
@@ -139,8 +138,6 @@ struct IfStmt : public Stmt {
   CondOp op;
   Value* lhs;
   Value* rhs;
-  std::vector<Stmt*> true_stmts;
-  std::vector<Stmt*> false_stmts;
 
   virtual ~IfStmt();
 
@@ -171,14 +168,5 @@ struct ExportStmt : public Stmt {
   virtual std::string DebugString() const;
 };
 
-struct ParseErrorStmt : public Stmt {
-  std::string msg;
-
-  virtual ~ParseErrorStmt();
-
-  virtual void EvalStatement(Evaluator* ev) const;
-
-  virtual std::string DebugString() const;
-};
 
 #endif  // STMT_H_

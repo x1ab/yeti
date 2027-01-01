@@ -108,10 +108,9 @@ std::string IfStmt::DebugString() const {
       opstr = "ifndef";
       break;
   }
-  return StringPrintf("IfStmt(op=%s, lhs=%s, rhs=%s t=%zu f=%zu loc=%s:%d)",
+  return StringPrintf("IfStmt(op=%s, lhs=%s, rhs=%s loc=%s:%d)",
                       opstr, Value::DebugString(lhs).c_str(),
-                      Value::DebugString(rhs).c_str(), true_stmts.size(),
-                      false_stmts.size(), LOCF(loc()));
+                      Value::DebugString(rhs).c_str(), LOCF(loc()));
 }
 
 std::string IncludeStmt::DebugString() const {
@@ -124,10 +123,6 @@ std::string ExportStmt::DebugString() const {
                       Value::DebugString(expr).c_str(), is_export, LOCF(loc()));
 }
 
-std::string ParseErrorStmt::DebugString() const {
-  return StringPrintf("ParseErrorStmt(%s, loc=%s:%d)", msg.c_str(),
-                      LOCF(loc()));
-}
 
 RuleStmt::~RuleStmt() {
   delete lhs;
@@ -180,9 +175,3 @@ void ExportStmt::EvalStatement(Evaluator* ev) const {
   ev->EvalExport(this);
 }
 
-ParseErrorStmt::~ParseErrorStmt() {}
-
-void ParseErrorStmt::EvalStatement(Evaluator* ev) const {
-  ev->set_loc(loc());
-  ev->Error(msg);
-}
