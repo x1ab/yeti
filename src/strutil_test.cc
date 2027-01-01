@@ -144,6 +144,8 @@ void TestSubstPattern() {
   ASSERT_EQ(SubstPattern("x.c", "x.c", "OK"), "OK");
   ASSERT_EQ(SubstPattern("x.c.c", "x.c", "XX"), "x.c.c");
   ASSERT_EQ(SubstPattern("x.x.c", "x.c", "XX"), "x.x.c");
+  ASSERT_EQ(SubstPattern("abc", "ab%bc", "x%y"), "abc");
+  ASSERT_EQ(SubstPattern("abbc", "ab%bc", "x%y"), "xy");
 }
 
 void TestNoLineBreak() {
