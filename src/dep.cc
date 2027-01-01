@@ -641,6 +641,8 @@ class DepBuilder {
     r->inputs.clear();
     r->inputs.push_back(Intern(input_suffix));
     r->is_suffix_rule = true;
+    // Only for $*: the inputs are from the suffixes, see ApplyOutputPattern().
+    r->output_patterns.push_back(Intern("%." + std::string(output_suffix)));
     suffix_rules_[output_suffix].push_back(r);
     return true;
   }
