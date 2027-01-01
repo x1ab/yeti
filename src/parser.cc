@@ -268,7 +268,7 @@ class Parser {
     } else if (sep != std::string::npos) {
       std::string_view rest;
       ParseAssignStatement(line, sep, &line, &rest, &define_op_);
-      if (!line.empty() && (line.back() == ':' || line.back() == '!')) {
+      if (!line.empty() && line.back() == ':') {
         Error("*** unsupported assignment operator in `define' directive.");
       }
       if (!rest.empty()) {
@@ -634,6 +634,10 @@ void ParseAssignStatement(std::string_view line,
     case '?':
       lhs_end--;
       *op = AssignOp::QUESTION_EQ;
+      break;
+    case '!':
+      lhs_end--;
+      *op = AssignOp::SHELL_EQ;
       break;
   }
   *lhs = TrimSpace(line.substr(0, lhs_end));

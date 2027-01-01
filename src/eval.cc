@@ -36,6 +36,7 @@
 #include "file.h"
 #include "file_cache.h"
 #include "fileutil.h"
+#include "func.h"
 #include "parser.h"
 #include "rule.h"
 #include "stats.h"
@@ -281,6 +282,19 @@ Var* Evaluator::EvalRHS(Symbol lhs,
       result = new SimpleVar(origin, current_frame, loc_, this, rhs_v);
       break;
     }
+    case AssignOp::SHELL_EQ: {
+      // The command is run now, but its output is expanded only when used.
+      prev = PeekVarInCurrentScope(lhs);
+      if (avoid_io_)
+        Error("*** `!=' in a recipe is not supported in Ninja mode.");
+      std::string output;
+      EvalShell(rhs_v, this, &output);
+      orig_rhs = Intern(output).str();
+      Loc mutable_loc(loc_);
+      rhs_v = ParseExpr(&mutable_loc, orig_rhs, ParseExprOpt::DEFINE);
+      result = new RecursiveVar(rhs_v, origin, current_frame, loc_, orig_rhs);
+      break;
+    }
     case AssignOp::EQ:
       prev = PeekVarInCurrentScope(lhs);
       result = new RecursiveVar(rhs_v, origin, current_frame, loc_, orig_rhs);
@@ -460,6 +474,9 @@ void Evaluator::EvalRuleSpecificAssign(const std::vector<Symbol>& targets,
       is_private = true;
     else
       break;
+  }
+  if (var_name.find_first_of(" \t") != std::string::npos) {
+    Error("*** invalid variable name '" + std::string(var_name) + "'.");
   }
   Symbol var_sym = Intern(var_name);
   // Keep the value, as it may only be in a temporary string.
@@ -742,8 +759,8 @@ void Evaluator::EvalExport(const ExportStmt* stmt) {
     if (equal_index == std::string::npos) {
       lhs = tok;
     } else if (equal_index == 0 ||
-               (equal_index == 1 &&
-                (tok[0] == ':' || tok[0] == '?' || tok[0] == '+')) ||
+               (equal_index == 1 && (tok[0] == ':' || tok[0] == '?' ||
+                                     tok[0] == '+' || tok[0] == '!')) ||
                tok.substr(0, 3) == "::=") {
       // Do not export tokens after an assignment.
       break;

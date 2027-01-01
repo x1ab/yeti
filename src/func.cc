@@ -1234,6 +1234,10 @@ static const std::unordered_map<std::string_view, FuncInfo> g_func_info_map = {
 
 }  // namespace
 
+void EvalShell(Value* cmd, Evaluator* ev, std::string* s) {
+  ShellFunc({cmd}, ev, s);
+}
+
 const FuncInfo* GetFuncInfo(std::string_view name) {
   auto found = g_func_info_map.find(name);
   if (found == g_func_info_map.end())

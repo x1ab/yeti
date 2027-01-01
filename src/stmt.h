@@ -30,6 +30,7 @@ enum struct AssignOp : char {
   COLON_EQ,
   PLUS_EQ,
   QUESTION_EQ,
+  SHELL_EQ,
 };
 
 enum struct AssignDirective {
