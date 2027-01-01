@@ -215,7 +215,9 @@ class NinjaGenerator {
     nn.rule_id = nn.commands.empty() ? -1 : rule_id_++;
 
     // These can have automatic variables, which are only valid for this node
-    // until the recipe of the next one is evaluated.
+    // until the recipe of the next one is evaluated. Like in the recipe, the
+    // variables of the target (also the inherited ones) must be visible, too.
+    ev_->set_current_scope(node.rule_vars);
     if (node.depfile_var && !nn.commands.empty()) {
       node.depfile_var->Eval(ev_, &nn.depfile);
     }
@@ -225,6 +227,7 @@ class NinjaGenerator {
     if (node.tags_var) {
       node.tags_var->Eval(ev_, &nn.tags);
     }
+    ev_->set_current_scope(NULL);
     // Don't let $(info) etc. in them add commands to the next recipe.
     ev_->clear_delayed_output_commands();
 
