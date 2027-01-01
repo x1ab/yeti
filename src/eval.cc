@@ -470,7 +470,8 @@ void Evaluator::EvalRuleSpecificAssign(const std::vector<Symbol>& targets,
     // The value comes from an expanded variable, so there's no original text.
     // Keep it, as it may only be in a temporary string.
     assign.orig_rhs = Intern(rhs_string).str();
-    assign.rhs = Value::NewLiteral(assign.orig_rhs);
+    Loc mutable_loc(loc_);
+    assign.rhs = ParseExpr(&mutable_loc, assign.orig_rhs, ParseExprOpt::DEFINE);
     if (stmt->rhs) {
       assign.rhs = Value::NewExpr(loc_, assign.rhs, Value::NewLiteral(" ; "),
                                   stmt->rhs);

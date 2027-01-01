@@ -15,6 +15,11 @@ test: $(conditional) = $(X)
 test: $(append) += more
 X = late
 
+# The value is still expanded only when used.
+deferred = test: F = $$(LATE) $$@
+$(deferred)
+LATE = late
+
 # A variable can have a whole assignment only together with the colon.
 whole = test: D := d
 $(whole)
@@ -24,7 +29,7 @@ $(empty)
 
 test: $(prereqs)
 	if test -f marker; then echo ran; else echo safe; fi
-	echo '[$(S!)] [$(A)] [$(A+)] [$(B:)] [$(C?)] [$(D)] [$(E)] [$(assigned)]'
+	echo '[$(S!)] [$(A)] [$(A+)] [$(B:)] [$(C?)] [$(D)] [$(E)] [$(F)] [$(assigned)]'
 
 assigned = value:
 	echo prerequisite '$@'
