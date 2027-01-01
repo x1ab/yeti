@@ -260,8 +260,9 @@ class Evaluator {
 
   void EvalRuleSpecificAssign(const std::vector<Symbol>& targets,
                               const RuleStmt* stmt,
-                              const std::string_view& lhs_string,
-                              size_t separator_pos);
+                              std::string_view var_name,
+                              AssignOp assign_op,
+                              std::string_view rhs_string);
 
   std::unordered_map<Symbol, Vars*> rule_vars_;
   std::vector<const Rule*> rules_;

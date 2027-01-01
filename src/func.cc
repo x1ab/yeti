@@ -622,6 +622,9 @@ bool ShouldStoreCommandResult(std::string_view cmd) {
 
 void ShellFunc(const std::vector<Value*>& args, Evaluator* ev, std::string* s) {
   std::string cmd = args[0]->Eval(ev);
+  // There's nothing to run, so .SHELLSTATUS doesn't change either.
+  if (TrimSpace(cmd).empty())
+    return;
   if (ev->avoid_io() && !HasNoIoInShellScript(cmd)) {
     if (ev->eval_depth() > 1) {
       ERROR_LOC(ev->loc(),

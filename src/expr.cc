@@ -542,6 +542,8 @@ Value* ParseExprImpl(Loc* loc,
 
     if (c == '$') {
       if (i + 1 >= s.size()) {
+        // Like in GNU make, a single one at the end is literal.
+        i++;
         break;
       }
 

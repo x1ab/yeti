@@ -450,13 +450,11 @@ void Evaluator::MarkVarsReadonly(Value* vars_list) {
 
 void Evaluator::EvalRuleSpecificAssign(const std::vector<Symbol>& targets,
                                        const RuleStmt* stmt,
-                                       const std::string_view& after_targets,
-                                       size_t separator_pos) {
-  std::string_view var_name;
-  std::string_view rhs_string;
-  AssignOp assign_op;
-  ParseAssignStatement(after_targets, separator_pos, &var_name, &rhs_string,
-                       &assign_op);
+                                       std::string_view var_name,
+                                       AssignOp assign_op,
+                                       std::string_view rhs_string) {
+  if (var_name.empty())
+    Error("*** empty variable name.");
   Symbol var_sym = Intern(var_name);
   // Keep the value, as it may only be in a temporary string.
   rhs_string = Intern(rhs_string).str();
@@ -488,10 +486,8 @@ void Evaluator::EvalRuleSpecificAssign(const std::vector<Symbol>& targets,
       rhs = stmt->rhs;
       orig_rhs = stmt->orig_rhs;
     } else if (stmt->rhs) {
-      std::string_view sep(stmt->sep == RuleStmt::SEP_SEMICOLON ? " ; "
-                                                                : " = ");
       rhs = Value::NewExpr(loc_, Value::NewLiteral(rhs_string),
-                           Value::NewLiteral(sep), stmt->rhs);
+                           Value::NewLiteral(" ; "), stmt->rhs);
     } else {
       rhs = Value::NewLiteral(rhs_string);
     }
@@ -574,24 +570,25 @@ void Evaluator::EvalRule(const RuleStmt* stmt) {
   }
 
   // Figure out if this is a rule-specific variable assignment.
-  // It is an assignment when either after_targets contains an assignment token
-  // or separator is an assignment token, but only if there is no ';' before the
-  // first assignment token.
-  size_t separator_pos = after_targets.find_first_of("=;");
-  char separator = '\0';
-  if (separator_pos != std::string::npos) {
-    separator = after_targets[separator_pos];
-  } else if (separator_pos == std::string::npos &&
-             (stmt->sep == RuleStmt::SEP_EQ ||
-              stmt->sep == RuleStmt::SEP_FINALEQ)) {
-    separator_pos = after_targets.size();
-    separator = '=';
+  if (stmt->sep == RuleStmt::SEP_EQ || stmt->sep == RuleStmt::SEP_FINALEQ) {
+    EvalRuleSpecificAssign(targets, stmt, TrimSpace(after_targets), stmt->op,
+                           "");
+    return;
   }
 
-  // If variable name is not empty, we have rule- or target-specific
-  // variable assignment.
-  if (separator == '=' && separator_pos) {
-    EvalRuleSpecificAssign(targets, stmt, after_targets, separator_pos);
+  // Like in GNU make, the assignment token can come from a variable only
+  // together with the colon, if there is no ';' before it. Otherwise it's just
+  // a part of the prerequisites.
+  size_t separator_pos =
+      after_targets.find_first_of(stmt->has_colon ? ";" : "=;");
+  if (separator_pos != std::string::npos && separator_pos &&
+      after_targets[separator_pos] == '=') {
+    std::string_view var_name;
+    std::string_view rhs_string;
+    AssignOp op;
+    ParseAssignStatement(after_targets, separator_pos, &var_name, &rhs_string,
+                         &op);
+    EvalRuleSpecificAssign(targets, stmt, var_name, op, rhs_string);
     return;
   }
 

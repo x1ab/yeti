@@ -203,6 +203,7 @@ class Parser {
 
     RuleStmt* rule_stmt = new RuleStmt();
     rule_stmt->set_loc(loc_);
+    rule_stmt->has_colon = sep != std::string::npos;
 
     size_t found = FindTwoOutsideParen(line.substr(sep + 1), '=', ';');
     Loc mutable_loc(loc_);
@@ -210,7 +211,7 @@ class Parser {
       found += sep + 1;
       std::string_view lhs = TrimSpace(line.substr(0, found));
       std::string_view var_name;
-      if (line[found] == '=' && sep != std::string::npos) {
+      if (line[found] == '=') {
         if (line[sep + 1] == ':')  // A double-colon rule
           sep++;
         var_name = ParseModifiers(line, sep + 1, found, rule_stmt);
@@ -219,14 +220,11 @@ class Parser {
         delete rule_stmt;
         return;
       }
-      if (rule_stmt->is_override || rule_stmt->is_export ||
-          rule_stmt->is_private) {
-        // Leave out the modifiers.
+      if (line[found] == '=') {
+        // Leave out the modifiers and the operator.
         rule_stmt->lhs = Value::NewExpr(
             loc_, ParseExpr(&mutable_loc, line.substr(0, sep + 1)),
-            Value::NewLiteral(" "),
-            ParseExpr(&mutable_loc,
-                      lhs.substr(var_name.data() - line.data())));
+            Value::NewLiteral(" "), ParseExpr(&mutable_loc, var_name));
       } else {
         rule_stmt->lhs = ParseExpr(&mutable_loc, lhs);
       }
@@ -265,9 +263,9 @@ class Parser {
     return true;
   }
 
-  // Finds the modifiers in a target-specific assignment, between |begin| and
-  // the `=' at |equal|. Like in GNU make, they can't come from a variable.
-  // Returns the rest of the name.
+  // Finds the modifiers and the operator in a target-specific assignment,
+  // between |begin| and the `=' at |equal|. Like in GNU make, they can't come
+  // from a variable. Returns the rest of the name.
   static std::string_view ParseModifiers(std::string_view line,
                                          size_t begin,
                                          size_t equal,
@@ -276,8 +274,8 @@ class Parser {
     if (begin == equal)
       return name;
     std::string_view rhs;
-    AssignOp op;
-    ParseAssignStatement(line.substr(begin), equal - begin, &name, &rhs, &op);
+    ParseAssignStatement(line.substr(begin), equal - begin, &name, &rhs,
+                         &stmt->op);
     while (true) {
       if (ConsumeModifier("override", &name))
         stmt->is_override = true;

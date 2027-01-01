@@ -79,7 +79,11 @@ struct RuleStmt : public Stmt {
   enum { SEP_NULL, SEP_SEMICOLON, SEP_EQ, SEP_FINALEQ } sep;
   Value* rhs;
   std::string_view orig_rhs;
-  // Modifiers of a target-specific assignment.
+  // Whether the colon is literal, i.e. not from an expanded variable.
+  bool has_colon = false;
+  // The operator and the modifiers of a target-specific assignment, with a
+  // literal colon and `='. They aren't in |lhs|.
+  AssignOp op = AssignOp::EQ;
   bool is_override = false;
   bool is_export = false;
   bool is_private = false;
