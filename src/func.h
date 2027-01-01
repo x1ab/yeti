@@ -33,6 +33,9 @@ struct FuncInfo {
   bool trim_right_space_1st;
 };
 
+// What $(shell) does, also for `!='.
+void EvalShell(Value* cmd, Evaluator* ev, std::string* s);
+
 const FuncInfo* GetFuncInfo(std::string_view name);
 
 struct FindCommand;

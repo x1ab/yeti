@@ -51,6 +51,9 @@ std::string AssignStmt::DebugString() const {
     case AssignOp::QUESTION_EQ:
       opstr = "QUESTION_EQ";
       break;
+    case AssignOp::SHELL_EQ:
+      opstr = "SHELL_EQ";
+      break;
   }
   const char* dirstr = "???";
   switch (directive) {
