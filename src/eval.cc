@@ -483,7 +483,7 @@ void Evaluator::EvalRuleSpecificAssign(const std::vector<Symbol>& targets,
     Value* rhs;
     std::string_view orig_rhs;
     if (rhs_string.empty()) {
-      rhs = stmt->rhs;
+      rhs = stmt->rhs ? stmt->rhs : Value::NewLiteral("");
       orig_rhs = stmt->orig_rhs;
     } else if (stmt->rhs) {
       rhs = Value::NewExpr(loc_, Value::NewLiteral(rhs_string),

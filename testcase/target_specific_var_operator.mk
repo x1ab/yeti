@@ -18,10 +18,13 @@ X = late
 # A variable can have a whole assignment only together with the colon.
 whole = test: D := d
 $(whole)
+E = global
+empty = test: E =
+$(empty)
 
 test: $(prereqs)
 	if test -f marker; then echo ran; else echo safe; fi
-	echo '[$(S!)] [$(A)] [$(A+)] [$(B:)] [$(C?)] [$(D)] [$(assigned)]'
+	echo '[$(S!)] [$(A)] [$(A+)] [$(B:)] [$(C?)] [$(D)] [$(E)] [$(assigned)]'
 
 assigned = value:
 	echo prerequisite '$@'
