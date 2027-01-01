@@ -141,6 +141,9 @@ bool GetDepfileFromCommand(std::string* cmd, std::string* out) {
 struct NinjaNode {
   const DepNode* node;
   std::vector<Command> commands;
+  // The exported variables, and the commands to run before them.
+  std::vector<std::pair<Symbol, std::string>> exports;
+  std::vector<std::string> export_commands;
   int rule_id;
   std::string shell;
   std::string depfile;
@@ -189,6 +192,11 @@ class NinjaGenerator {
     for (auto const& [symbol, depnode] : nodes) {
       PopulateNinjaNode(*depnode);
     }
+    FindCommonExports();
+    for (NinjaNode& nn : nodes_) {
+      if (!nn.commands.empty())
+        AddTargetExports(&nn);
+    }
   }
 
   void PopulateNinjaNode(const DepNode& node) {
@@ -232,7 +240,10 @@ class NinjaGenerator {
     ScopedTarget target(ev_, node);
     if (!nn->commands.empty()) {
       nn->shell = EscapeNinja(ev_->GetShell());
-      AddTargetExports(&nn->commands);
+      ev_->set_found_new_inputs(false);
+      nn->exports = ev_->EvalTargetExports();
+      // The values can depend on these.
+      nn->export_commands = ev_->delayed_output_commands();
       if (node.depfile_var) {
         node.depfile_var->Eval(ev_, &nn->depfile);
       }
@@ -247,9 +258,35 @@ class NinjaGenerator {
     ev_->clear_delayed_output_commands();
   }
 
+  // Finds the expanded values that are the same for every recipe, so they can be
+  // in env.sh.
+  void FindCommonExports() {
+    // The first value of each, and the number of recipes with the same one.
+    std::unordered_map<Symbol, std::pair<std::string_view, int>> found;
+    int num_recipes = 0;
+    for (const NinjaNode& nn : nodes_) {
+      if (nn.commands.empty())
+        continue;
+      num_recipes++;
+      for (const auto& [name, value] : nn.exports) {
+        auto& [first, count] =
+            found.emplace(name, std::make_pair(std::string_view(value), 0)).first->second;
+        if (value == first &&
+            value.find(Evaluator::kDeferredBegin) == std::string::npos)
+          count++;
+      }
+    }
+    for (const auto& [name, is_exported] : ev_->exports()) {
+      auto it = found.find(name);
+      if (is_exported && ev_->IsExportExpanded(name) && it != found.end() &&
+          it->second.second == num_recipes)
+        common_exports_.emplace(name, it->second.first);
+    }
+  }
+
   // The common values are in env.sh, but these must be set for each recipe.
-  void AddTargetExports(std::vector<Command>* commands) {
-    const Symbol output = commands->front().output;
+  void AddTargetExports(NinjaNode* nn) {
+    const Symbol output = nn->node->output;
     std::vector<Command> result;
     auto add = [&](const std::string& cmd) {
       Command& c = result.emplace_back(output);
@@ -260,8 +297,9 @@ class NinjaGenerator {
     };
 
     std::string cmd;
-    ev_->set_found_new_inputs(false);
-    for (const auto& [name, value] : ev_->EvalTargetExports()) {
+    for (const auto& [name, value] : nn->exports) {
+      if (common_exports_.count(name))
+        continue;
       cmd += cmd.empty() ? "export " : " ";
       cmd += name.str();
       cmd += "='";
@@ -283,13 +321,11 @@ class NinjaGenerator {
       }
       cmd += '\'';
     }
-    if (cmd.empty())
-      return;
-    // The values can depend on these.
-    for (const std::string& delayed : ev_->delayed_output_commands())
+    for (const std::string& delayed : nn->export_commands)
       add(delayed);
-    add(cmd);
-    commands->insert(commands->begin(), result.begin(), result.end());
+    if (!cmd.empty())
+      add(cmd);
+    nn->commands.insert(nn->commands.begin(), result.begin(), result.end());
   }
 
   std::string_view TranslateCommand(const char* in, std::string* cmd_buf) {
@@ -696,8 +732,13 @@ class NinjaGenerator {
 
     for (const auto& [symbol, is_exported] : ev_->exports()) {
       if (is_exported) {
+        // The others are set for each recipe.
+        const bool is_expanded = ev_->IsExportExpanded(symbol);
+        if (is_expanded && !common_exports_.count(symbol))
+          continue;
         std::string val;
-        for (char c : ev_->EvalVar(symbol)) {
+        for (char c :
+             is_expanded ? common_exports_[symbol] : ev_->EvalVar(symbol)) {
           if (c == '\'')
             val += "'\\''";
           else
@@ -832,6 +873,7 @@ class NinjaGenerator {
   const std::string kati_binary_;
   const double start_time_;
   std::vector<NinjaNode> nodes_;
+  std::unordered_map<Symbol, std::string> common_exports_;
 
   std::mutex mu_;
   const DepNode* default_target_;

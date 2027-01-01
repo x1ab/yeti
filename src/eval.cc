@@ -1009,43 +1009,34 @@ void Evaluator::SetEvaluatingCommand(bool evaluating_command) {
   is_evaluating_command_ = evaluating_command;
 }
 
+bool Evaluator::IsExportExpanded(Symbol name) const {
+  const RecursiveVar* var =
+      dynamic_cast<const RecursiveVar*>(name.PeekGlobalVar());
+  return var && !var->v_->IsLiteral();
+}
+
 std::vector<std::pair<Symbol, std::string>> Evaluator::EvalTargetExports() {
   std::vector<std::pair<Symbol, std::string>> result;
-  mark_deferred_ = avoid_io_;
   if (current_scope_) {
     for (const auto& [name, var] : *current_scope_) {
       auto found = exports_.find(name);
       if (var->Export() || (found != exports_.end() && found->second))
-        result.emplace_back(name, EvalVar(name));
+        result.emplace_back(name, "");
     }
   }
-  // A global value can also refer to variables of the target.
   for (const auto& [name, is_exported] : exports_) {
-    if (!is_exported || (current_scope_ && current_scope_->count(name)))
-      continue;
-    const RecursiveVar* var =
-        dynamic_cast<const RecursiveVar*>(name.PeekGlobalVar());
-    if (!var || var->v_->IsLiteral())
-      continue;
-    std::string value = EvalVar(name);
-    auto global = global_exports_.find(name);
-    if (global == global_exports_.end()) {
-      Vars* orig_scope = current_scope_;
-      const DepNode* orig_target = current_target_;
-      current_scope_ = NULL;
-      current_target_ = NULL;
-      global = global_exports_.emplace(name, EvalVar(name)).first;
-      current_scope_ = orig_scope;
-      current_target_ = orig_target;
-    }
-    if (value != global->second ||
-        value.find(kDeferredBegin) != std::string::npos)
-      result.emplace_back(name, value);
+    if (is_exported && IsExportExpanded(name) &&
+        !(current_scope_ && current_scope_->count(name)))
+      result.emplace_back(name, "");
   }
-  mark_deferred_ = false;
   std::sort(result.begin(), result.end(), [](const auto& a, const auto& b) {
     return a.first.str() < b.first.str();
   });
+  mark_deferred_ = avoid_io_;
+  for (auto& p : result) {
+    p.second = EvalVar(p.first);
+  }
+  mark_deferred_ = false;
   return result;
 }
 

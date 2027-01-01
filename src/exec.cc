@@ -139,7 +139,10 @@ class Executor {
     Evaluator* ev = ce_.evaluator();
     ScopedTarget target(ev, n);
     const std::string shell = ev->GetShell();
-    ScopedEnv env(ev->EvalTargetExports());
+    std::vector<std::pair<Symbol, std::string>> exports;
+    if (!commands.empty())
+      exports = ev->EvalTargetExports();
+    ScopedEnv env(exports);
     for (const Command& command : commands) {
       num_commands_ += 1;
       if (command.echo) {
