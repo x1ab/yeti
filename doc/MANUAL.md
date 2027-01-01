@@ -158,9 +158,6 @@ main.o: main.c
 	$(CC) -MMD -MF main.d -c -o $@ $<
 ```
 
-Don't use automatic variables (like `$@` or `$*`) in their values: those are not set for the right target there.
-So, pattern rules can't have a common `.KATI_DEPFILE`; try `--detect_depfiles` for those.
-
 | Variable | |
 |---|---|
 | `.KATI_IMPLICIT_OUTPUTS` | Other files made by the same recipe. They can't have recipes of their own. Works in both modes. |
