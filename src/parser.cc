@@ -617,7 +617,7 @@ void ParseAssignStatement(std::string_view line,
   switch (line[sep - 1]) {
     case ':':
       lhs_end--;
-      if (lhs_end > 0 && line[lhs_end - 1] == ':')  // `::=' is the same as `:='
+      if (lhs_end > 0 && line[lhs_end - 1] == ':')  // `::=' is the same as `:=', as in GNU make (#25)
         lhs_end--;
       *op = AssignOp::COLON_EQ;
       break;
