@@ -31,6 +31,7 @@
 #endif
 
 #include <cstdint>
+#include <limits>
 #include <string_view>
 #include <unordered_map>
 #include <utility>
@@ -51,6 +52,8 @@ namespace {
 
 const double kNotExist = -2.0;
 const double kProcessing = -1.0;
+// Newer than any file, so everything that depends on it gets remade.
+const double kAlwaysNew = std::numeric_limits<double>::infinity();
 
 class Executor {
  public:
@@ -91,9 +94,8 @@ class Executor {
       if (Exists(d.second->output.str())) {
         continue;
       }
-      double ts = ExecNode(*d.second, n.output.c_str());
-      if (latest < ts)
-        latest = ts;
+      // Updating an order-only prerequisite doesn't make the target outdated.
+      ExecNode(*d.second, n.output.c_str());
     }
 
     for (auto const& d : n.deps) {
@@ -132,13 +134,24 @@ class Executor {
       }
     }
 
-    done_[n.output] = output_ts;
-    return output_ts;
+    return done_[n.output] = GetUpdatedTimestamp(n, output_ts);
   }
 
   uint64_t Count() { return num_commands_; }
 
  private:
+  // The timestamp of a target after it has been remade.
+  static double GetUpdatedTimestamp(const DepNode& n, double old_ts) {
+    if (n.is_phony)
+      return kAlwaysNew;
+    double ts = old_ts;
+    if (!n.cmds.empty()) {
+      // The recipe may not have touched the file, so it can still be the same.
+      ts = g_flags.is_dry_run ? kAlwaysNew : GetTimestamp(n.output.c_str());
+    }
+    return ts == kNotExist ? kAlwaysNew : ts;
+  }
+
   CommandEvaluator ce_;
   std::unordered_map<Symbol, double> done_;
   std::string shell_;
