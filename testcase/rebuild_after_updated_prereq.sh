@@ -43,15 +43,18 @@ norecipe: norecipe.h
 	@echo FAIL; touch $@
 norecipe.h: chain.c
 
-orderonly: | dir p1
+# Order-only prerequisites are updated, too, but that doesn't affect the target:
+orderonly: | dir p1 orderonly.h
 	@echo FAIL; touch $@
 dir:
 	@echo mkdir; mkdir $@
+orderonly.h: chain.c
+	@echo update $@; touch $@
 EOF
 
 old() { touch -t "20200101000$1" "${@:2}"; }
 
-old 1 same.h norecipe.h chain.o
+old 1 same.h norecipe.h orderonly.h chain.o
 old 2 chain same force never phony phony_norecipe norecipe orderonly
 touch chain.c
 
