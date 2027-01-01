@@ -247,7 +247,7 @@ class NinjaGenerator {
     ev_->clear_delayed_output_commands();
   }
 
-  // The global values are in env.sh, but these must be set for each recipe.
+  // The common values are in env.sh, but these must be set for each recipe.
   void AddTargetExports(std::vector<Command>* commands) {
     const Symbol output = commands->front().output;
     std::vector<Command> result;
@@ -696,7 +696,13 @@ class NinjaGenerator {
 
     for (const auto& [symbol, is_exported] : ev_->exports()) {
       if (is_exported) {
-        const std::string val = ev_->EvalVar(symbol);
+        std::string val;
+        for (char c : ev_->EvalVar(symbol)) {
+          if (c == '\'')
+            val += "'\\''";
+          else
+            val += c;
+        }
         fprintf(fp, "export '%s'='%s'\n", symbol.c_str(), val.c_str());
       } else {
         fprintf(fp, "unset '%s'\n", symbol.c_str());

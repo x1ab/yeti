@@ -155,8 +155,8 @@ class Evaluator {
     return rule_vars_;
   }
   const std::unordered_map<Symbol, bool>& exports() const { return exports_; }
-  // The variables exported to the recipe of the current target, except for the
-  // global ones.
+  // The variables exported to the recipe of the current target, except for
+  // those with the same value for every target.
   std::vector<std::pair<Symbol, std::string>> EvalTargetExports();
 
   // Adds an expression to be expanded by the shell when the recipe runs. In the
@@ -292,6 +292,8 @@ class Evaluator {
   std::vector<std::string> delayed_output_commands_;
   bool found_new_inputs_ = false;
   bool mark_deferred_ = false;
+  // The values of the exported variables without a target, to compare with.
+  std::unordered_map<Symbol, std::string> global_exports_;
 
   Symbol posix_sym_;
   bool is_posix_;
