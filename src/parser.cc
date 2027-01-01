@@ -100,9 +100,13 @@ class Parser {
   }
 
   // How a line was read.
-  enum LineKind { ORDINARY, RECIPE, CONDITION, NUM_LINE_KINDS };
+  enum LineKind { ORDINARY, RECIPE, CONDITION, DEFINITION, NUM_LINE_KINDS };
 
-  size_t LineKey(LineKind kind) const { return l_ * NUM_LINE_KINDS + kind; }
+  size_t LineKey(LineKind kind) const {
+    // The `endef' could belong to another `define' the next time.
+    size_t pos = kind == DEFINITION ? define_pos_ : l_;
+    return pos * NUM_LINE_KINDS + kind;
+  }
 
   const std::vector<Stmt*>* FindParsedLine(LineKind kind) const {
     if (!parsed_lines_)
@@ -461,6 +465,7 @@ class Parser {
 
   void StartDefine(std::string_view name) {
     define_name_ = name;
+    define_pos_ = l_;
     num_define_nest_ = 1;
     define_start_ = 0;
     define_start_line_ = loc_.lineno;
@@ -481,7 +486,7 @@ class Parser {
 
     const std::string_view name = define_name_;
     define_name_ = std::string_view();
-    if (IsSkipping() || EvalParsedLine(ORDINARY))
+    if (IsSkipping() || EvalParsedLine(DEFINITION))
       return;
 
     std::string_view rest = TrimRightSpace(
@@ -503,7 +508,7 @@ class Parser {
     stmt->op = define_op_;
     stmt->directive = current_directive_;
     Emit(stmt);
-    SaveParsedLine(ORDINARY);
+    SaveParsedLine(DEFINITION);
   }
 
   void EnterIf(IfStmt* stmt) {
@@ -722,6 +727,7 @@ class Parser {
   std::string_view define_name_;
   AssignOp define_op_ = AssignOp::EQ;
   int num_define_nest_ = 0;
+  size_t define_pos_;
   size_t define_start_;
   int define_start_line_;
 
