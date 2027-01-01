@@ -18,7 +18,10 @@
 #include <stdint.h>
 
 #include <string>
+#include <unordered_map>
 #include <vector>
+
+struct Stmt;
 
 class Makefile {
  public:
@@ -26,6 +29,12 @@ class Makefile {
 
   const std::string& buf() const { return buf_; }
   const std::string& filename() const { return filename_; }
+
+  // The statements of the lines read so far, for when it's included again. The
+  // same line can mean something else then, so the key is its position and how
+  // it was read. These are never deleted, as variables and rules use them, too.
+  typedef std::unordered_map<size_t, std::vector<Stmt*>> ParsedLines;
+  ParsedLines* parsed_lines() const { return &parsed_lines_; }
 
   bool Exists() const { return exists_; }
   double mtime() const { return mtime_; }
@@ -35,6 +44,7 @@ class Makefile {
   double mtime_;
   std::string filename_;
   bool exists_;
+  mutable ParsedLines parsed_lines_;
 };
 
 #endif  // FILE_H_

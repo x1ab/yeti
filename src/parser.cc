@@ -44,14 +44,16 @@ class Parser {
   typedef std::unordered_map<std::string_view, DirectiveHandler> DirectiveMap;
 
  public:
-  Parser(std::string_view buf, const char* filename, Evaluator* ev)
-      : buf_(buf),
+  Parser(const Makefile& mk, Evaluator* ev)
+      : buf_(mk.buf()),
+        parsed_lines_(mk.parsed_lines()),
         ev_(ev),
-        loc_(filename, 0),
+        loc_(mk.filename().c_str(), 0),
         fixed_lineno_(false) {}
 
   Parser(std::string_view buf, const Loc& loc, Evaluator* ev)
       : buf_(buf),
+        parsed_lines_(NULL),
         ev_(ev),
         loc_(loc),
         fixed_lineno_(true) {}
@@ -92,8 +94,40 @@ class Parser {
   // Each statement is evaluated before reading the next line, as that can
   // depend on it.
   void Emit(Stmt* stmt) {
+    line_stmts_.push_back(stmt);
     LOG("%s", stmt->DebugString().c_str());
     stmt->Eval(ev_);
+  }
+
+  // How a line was read.
+  enum LineKind { ORDINARY, RECIPE, CONDITION, NUM_LINE_KINDS };
+
+  size_t LineKey(LineKind kind) const { return l_ * NUM_LINE_KINDS + kind; }
+
+  const std::vector<Stmt*>* FindParsedLine(LineKind kind) const {
+    if (!parsed_lines_)
+      return NULL;
+    auto found = parsed_lines_->find(LineKey(kind));
+    return found == parsed_lines_->end() ? NULL : &found->second;
+  }
+
+  // Returns false if this line has not been parsed yet.
+  bool EvalParsedLine(LineKind kind) {
+    const std::vector<Stmt*>* stmts = FindParsedLine(kind);
+    if (!stmts)
+      return false;
+    for (Stmt* stmt : *stmts) {
+      LOG("%s", stmt->DebugString().c_str());
+      stmt->Eval(ev_);
+    }
+    return true;
+  }
+
+  // Only called when the line is done, as it can also include its own file.
+  void SaveParsedLine(LineKind kind) {
+    if (parsed_lines_ && !line_stmts_.empty())
+      parsed_lines_->emplace(LineKey(kind), line_stmts_);
+    line_stmts_.clear();
   }
 
   bool IsSkipping() const {
@@ -102,16 +136,16 @@ class Parser {
 
   // Only looks for what can end the skipped part.
   void SkipLine(std::string_view line) {
+    if (HandleDirective(line, conditional_directives_))
+      return;
     std::string_view directive = GetDirective(line);
-    while (directive == "override" || directive == "export") {
+    while (directive == "override" || directive == "export" ||
+           directive == "private") {
       line = TrimLeftSpace(line.substr(directive.size()));
       directive = GetDirective(line);
     }
-    if (directive == "define") {
+    if (directive == "define" && !IsAssignedName(line, directive))
       StartDefine(directive);
-    } else {
-      HandleDirective(line, conditional_directives_);
-    }
   }
 
   size_t FindEndOfLine(size_t* lf_cnt) {
@@ -193,15 +227,19 @@ class Parser {
     current_directive_ = AssignDirective::NONE;
 
     if (line[0] == '\t' && ev_->IsInRule()) {
-      if (IsSkipping())
+      if (IsSkipping() || EvalParsedLine(RECIPE))
         return;
       CommandStmt* stmt = new CommandStmt();
       stmt->set_loc(loc_);
       Loc mutable_loc(loc_);
       stmt->expr = ParseRecipe(&mutable_loc, line.substr(1));
       Emit(stmt);
+      SaveParsedLine(RECIPE);
       return;
     }
+
+    if (!IsSkipping() && EvalParsedLine(ORDINARY))
+      return;
 
     line = NormalizeLine(line);
     orig_line_with_directives_ = line;
@@ -214,11 +252,9 @@ class Parser {
       return;
     }
 
-    if (HandleDirective(line, make_directives_)) {
-      return;
-    }
-
-    ParseRuleOrAssign(line);
+    if (!HandleDirective(line, make_directives_))
+      ParseRuleOrAssign(line);
+    SaveParsedLine(ORDINARY);
   }
 
   void ParseRuleOrAssign(std::string_view line) {
@@ -443,12 +479,13 @@ class Parser {
       return;
     }
 
+    const std::string_view name = define_name_;
+    define_name_ = std::string_view();
+    if (IsSkipping() || EvalParsedLine(ORDINARY))
+      return;
+
     std::string_view rest = TrimRightSpace(
         TrimLeftSpace(NormalizeLine(line).substr(sizeof("endef") - 1)));
-    if (IsSkipping()) {
-      define_name_ = std::string_view();
-      return;
-    }
     if (!rest.empty()) {
       WARN_LOC(loc_, "extraneous text after `endef' directive");
     }
@@ -456,7 +493,7 @@ class Parser {
     AssignStmt* stmt = new AssignStmt();
     stmt->set_loc(Loc(loc_.filename, define_start_line_));
     Loc mutable_loc(stmt->loc());
-    stmt->lhs = ParseExpr(&mutable_loc, define_name_);
+    stmt->lhs = ParseExpr(&mutable_loc, name);
     mutable_loc.lineno++;
     std::string_view rhs;
     if (define_start_)
@@ -465,25 +502,33 @@ class Parser {
     stmt->orig_rhs = rhs;
     stmt->op = define_op_;
     stmt->directive = current_directive_;
-    define_name_ = std::string_view();
     Emit(stmt);
+    SaveParsedLine(ORDINARY);
   }
 
-  void EnterIf(const IfStmt* stmt) {
+  void EnterIf(IfStmt* stmt) {
+    if (parsed_lines_)
+      parsed_lines_->emplace(LineKey(CONDITION),
+                             std::vector<Stmt*>{stmt});
     bool is_true = ev_->EvalIf(stmt);
     if_stack_.push({is_true, is_true, false});
   }
 
-  // Returns true if we're already in a skipped part.
-  bool EnterSkippedIf() {
-    if (!IsSkipping())
+  // Returns false if the condition has to be parsed.
+  bool EnterKnownIf() {
+    if (IsSkipping()) {
+      if_stack_.push({false, true, false});
+      return true;
+    }
+    const std::vector<Stmt*>* stmts = FindParsedLine(CONDITION);
+    if (!stmts)
       return false;
-    if_stack_.push({false, true, false});
+    EnterIf(static_cast<IfStmt*>(stmts->front()));
     return true;
   }
 
   void ParseIfdef(std::string_view line, std::string_view directive) {
-    if (EnterSkippedIf())
+    if (EnterKnownIf())
       return;
     IfStmt* stmt = new IfStmt();
     stmt->set_loc(loc_);
@@ -539,7 +584,7 @@ class Parser {
   }
 
   void ParseIfeq(std::string_view line, std::string_view directive) {
-    if (EnterSkippedIf())
+    if (EnterKnownIf())
       return;
     IfStmt* stmt = new IfStmt();
     stmt->set_loc(loc_);
@@ -642,11 +687,22 @@ class Parser {
     return prefix.substr(0, space_index);
   }
 
+  // Like in GNU make, anything can be a variable name if there's an assignment
+  // operator after it.
+  static bool IsAssignedName(std::string_view line, std::string_view name) {
+    std::string_view rest = TrimLeftSpace(line.substr(name.size()));
+    for (const char* op : {"=", ":=", "::=", "+=", "?=", "!="}) {
+      if (HasPrefix(rest, op))
+        return true;
+    }
+    return false;
+  }
+
   bool HandleDirective(std::string_view line,
                        const DirectiveMap& directive_map) {
     std::string_view directive = GetDirective(line);
     auto found = directive_map.find(directive);
-    if (found == directive_map.end())
+    if (found == directive_map.end() || IsAssignedName(line, directive))
       return false;
 
     std::string_view rest = TrimLeftSpace(line.substr(directive.size()));
@@ -659,6 +715,8 @@ class Parser {
 
   std::string_view buf_;
   size_t l_;
+  Makefile::ParsedLines* parsed_lines_;
+  std::vector<Stmt*> line_stmts_;
   Evaluator* ev_;
 
   std::string_view define_name_;
@@ -685,7 +743,7 @@ class Parser {
 
 void EvalMakefile(const Makefile& mk, Evaluator* ev) {
   Evaluator::ScopedRead read(ev);
-  Parser(mk.buf(), mk.filename().c_str(), ev).Parse();
+  Parser(mk, ev).Parse();
 }
 
 void EvalText(std::string_view buf, const Loc& loc, Evaluator* ev) {

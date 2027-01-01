@@ -8,7 +8,7 @@ define V
 endef
 include ignored
 else
-	@echo inactive $(V)
+	@echo inactive
 endif
 	@echo after
 
@@ -52,6 +52,10 @@ a b c = d
 override define V
 endif
 endef
+export else
+override endif
+else = e
+export define = f
 V = skipped
 endif
 
@@ -64,6 +68,6 @@ F = third
 endif
 
 var:
-	@echo '$(A) $(B) $(C) $(D) $(E) $(F)'
+	@echo '$(A) $(B) $(C) $(D) $(E) $(F) $(V)'
 
 test: inactive in_rule var
