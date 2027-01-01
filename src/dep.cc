@@ -320,12 +320,17 @@ class DepBuilder {
              const std::unordered_map<Symbol, Vars*>& rule_vars)
       : ev_(ev),
         rule_vars_(rule_vars),
+        pattern_assigns_(ev->pattern_assigns()),
         implicit_rules_(new RuleTrie()),
         depfile_var_name_(Intern(".KATI_DEPFILE")),
         implicit_outputs_var_name_(Intern(".KATI_IMPLICIT_OUTPUTS")),
         ninja_pool_var_name_(Intern(".KATI_NINJA_POOL")),
         validations_var_name_(Intern(".KATI_VALIDATIONS")),
         tags_var_name_(Intern(".KATI_TAGS")) {
+    std::stable_sort(pattern_assigns_.begin(), pattern_assigns_.end(),
+                     [](const TargetAssign& a, const TargetAssign& b) {
+                       return a.target.str().size() < b.target.str().size();
+                     });
     ScopedTimeReporter tr("make dep (populate)");
     PopulateRules(rules);
     // TODO?
@@ -477,7 +482,9 @@ class DepBuilder {
         cur_rule_vars_.reset(new Vars);
         ev_->set_current_scope(cur_rule_vars_.get());
         ScopedVars sv;
-        ApplyRuleVars({vars}, false, NULL, &n, &sv);
+        std::vector<Vars*> layers{vars};
+        AddPatternVars(p.first, &layers);
+        ApplyRuleVars(layers, false, NULL, &n, &sv);
         n.rule_vars = cur_rule_vars_.get();
         ScopedTarget target(ev_, n);
         implicit_outputs_var->Eval(ev_, &implicit_outputs);
@@ -629,6 +636,26 @@ class DepBuilder {
       layers->insert(layers->begin(), vars);
   }
 
+  // Adds the variables of all the matching patterns, before the others. Like in
+  // GNU make, it doesn't matter which rule builds the target, and the
+  // assignments of the longer (i.e. more specific) patterns come later.
+  void AddPatternVars(Symbol output, std::vector<Vars*>* layers) {
+    std::vector<size_t> found;
+    for (size_t i = 0; i < pattern_assigns_.size(); i++) {
+      if (Pattern(pattern_assigns_[i].target.str()).Match(output.str()))
+        found.push_back(i);
+    }
+    if (found.empty())
+      return;
+    auto [it, is_new] = pattern_vars_.emplace(found, nullptr);
+    if (is_new) {
+      it->second = new Vars;
+      for (size_t i : found)
+        ev_->AssignTargetVar(pattern_assigns_[i], it->second);
+    }
+    layers->insert(layers->begin(), it->second);
+  }
+
   // Applies a target- or pattern-specific variable on the one it would hide:
   // that can be from a pattern, inherited from a parent target, or global.
   // Returns the one to be used, which can be either of them, or a new one. The
@@ -638,10 +665,6 @@ class DepBuilder {
                    Var* var,
                    Frame* frame,
                    const Loc& loc) {
-    // Only a pattern can have this (see EvalRuleSpecificAssign()). Like in GNU
-    // make, a value inherited from a parent target doesn't matter here.
-    if (var->op() == AssignOp::QUESTION_EQ)
-      return name.PeekGlobalVar()->IsDefined() ? old_var : var;
     // A += on a global variable looks that up itself, as a recipe can still
     // change it with $(eval).
     if (var->op() != AssignOp::PLUS_EQ || !old_var->IsDefined() ||
@@ -732,7 +755,6 @@ class DepBuilder {
         return true;
       }
       CHECK((*pattern_rule)->output_patterns.size() == 1);
-      AddRuleVars((*pattern_rule)->output_patterns[0], layers);
       return true;
     }
 
@@ -754,10 +776,6 @@ class DepBuilder {
       *pattern_rule = irule;
       if (rule_merger != nullptr)
         return true;
-      if (!layers->empty()) {
-        CHECK(irule->outputs.size() == 1);
-        AddRuleVars(irule->outputs[0], layers);
-      }
       return true;
     }
 
@@ -800,6 +818,7 @@ class DepBuilder {
     else
       RuleMerger().FillDepNode(output, pattern_rule.get(), n);
 
+    AddPatternVars(output, &layers);
     ScopedVars sv;
     ScopedFrame frame(ev_->Enter(FrameType::DEPENDENCY, output.str(), n->loc));
     ApplyRuleVars(layers, false, frame.Current(), n, &sv);
@@ -987,6 +1006,10 @@ class DepBuilder {
   };
   std::map<Symbol, RuleMerger, TargetComp> rules_;
   const std::unordered_map<Symbol, Vars*>& rule_vars_;
+  std::vector<TargetAssign> pattern_assigns_;
+  // The results of the matching ones, by their indices. The DepNodes refer to
+  // these variables, so they must be kept.
+  std::map<std::vector<size_t>, Vars*> pattern_vars_;
   std::unique_ptr<Vars> cur_rule_vars_;
 
   std::unique_ptr<RuleTrie> implicit_rules_;

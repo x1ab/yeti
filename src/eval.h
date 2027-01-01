@@ -117,6 +117,23 @@ class IncludeGraph {
   std::vector<const Frame*> include_stack_;
 };
 
+// A target- or pattern-specific assignment.
+struct TargetAssign {
+  Loc loc;
+  Symbol target;
+  Symbol name;
+  Value* rhs;
+  std::string_view orig_rhs;
+  AssignOp op;
+  bool is_override;
+  bool is_export;
+  bool is_private;
+  bool is_final;
+  // The value of the same variable from the command line, if any, as that can
+  // win over this one.
+  const Var* command_line = nullptr;
+};
+
 class Evaluator {
   friend ScopedFrame;
   friend class ScopedLocalVar;
@@ -155,6 +172,12 @@ class Evaluator {
   const std::unordered_map<Symbol, Vars*>& rule_vars() const {
     return rule_vars_;
   }
+  // The pattern-specific assignments, in the original order.
+  const std::vector<TargetAssign>& pattern_assigns() const {
+    return pattern_assigns_;
+  }
+  // Adds a target- or pattern-specific assignment to the variables of a target.
+  void AssignTargetVar(const TargetAssign& assign, Vars* vars);
   const std::unordered_map<Symbol, bool>& exports() const { return exports_; }
   // The variables exported to the recipe of the current target, except for the
   // global ones.
@@ -265,6 +288,7 @@ class Evaluator {
                               std::string_view rhs_string);
 
   std::unordered_map<Symbol, Vars*> rule_vars_;
+  std::vector<TargetAssign> pattern_assigns_;
   std::vector<const Rule*> rules_;
   std::unordered_map<Symbol, bool> exports_;
   std::set<Symbol> symbols_for_eval_;
