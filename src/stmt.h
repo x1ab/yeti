@@ -79,6 +79,10 @@ struct RuleStmt : public Stmt {
   enum { SEP_NULL, SEP_SEMICOLON, SEP_EQ, SEP_FINALEQ } sep;
   Value* rhs;
   std::string_view orig_rhs;
+  // Modifiers of a target-specific assignment.
+  bool is_override = false;
+  bool is_export = false;
+  bool is_private = false;
 
   virtual ~RuleStmt();
 
@@ -93,6 +97,14 @@ struct AssignStmt : public Stmt {
   std::string_view orig_rhs;
   AssignOp op;
   AssignDirective directive;
+  bool IsExport() const {
+    return static_cast<int>(directive) &
+           static_cast<int>(AssignDirective::EXPORT);
+  }
+  bool IsOverride() const {
+    return static_cast<int>(directive) &
+           static_cast<int>(AssignDirective::OVERRIDE);
+  }
   bool is_final;
 
   AssignStmt() : is_final(false) {}

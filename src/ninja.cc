@@ -249,26 +249,47 @@ class NinjaGenerator {
 
   // The global values are in env.sh, but these must be set for each recipe.
   void AddTargetExports(std::vector<Command>* commands) {
+    const Symbol output = commands->front().output;
+    std::vector<Command> result;
+    auto add = [&](const std::string& cmd) {
+      Command& c = result.emplace_back(output);
+      c.cmd = cmd;
+      c.echo = false;
+      c.ignore_error = false;
+      c.force_no_subshell = true;
+    };
+
     std::string cmd;
+    ev_->set_found_new_inputs(false);
     for (const auto& [name, value] : ev_->EvalTargetExports()) {
       cmd += cmd.empty() ? "export " : " ";
       cmd += name.str();
       cmd += "='";
+      // Only the deferred parts are for the shell, the rest is literal.
+      // Newlines become spaces, like in the result of $(shell).
+      int depth = 0;
       for (char c : value) {
-        if (c == '\'')
+        if (c == Evaluator::kDeferredBegin) {
+          if (depth++ == 0)
+            cmd += "'\"$(printf %s \"";
+        } else if (c == Evaluator::kDeferredEnd) {
+          if (--depth == 0)
+            cmd += "\" | tr '\\n' ' ')\"'";
+        } else if (c == '\'' && depth == 0) {
           cmd += "'\\''";
-        else
+        } else {
           cmd += c;
+        }
       }
       cmd += '\'';
     }
     if (cmd.empty())
       return;
-    Command c(commands->front().output);
-    c.cmd = cmd;
-    c.echo = false;
-    c.force_no_subshell = true;
-    commands->insert(commands->begin(), c);
+    // The values can depend on these.
+    for (const std::string& delayed : ev_->delayed_output_commands())
+      add(delayed);
+    add(cmd);
+    commands->insert(commands->begin(), result.begin(), result.end());
   }
 
   std::string_view TranslateCommand(const char* in, std::string* cmd_buf) {

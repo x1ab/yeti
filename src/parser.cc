@@ -158,8 +158,10 @@ class Parser {
 
   void ParseRule(std::string_view line, size_t sep) {
     if (current_directive_ != AssignDirective::NONE) {
-      if (IsInExport())
+      if (IsInExport()) {
+        CreateExport(line, true);
         return;
+      }
       if (sep != std::string::npos) {
         sep += orig_line_with_directives_.size() - line.size();
       }
@@ -183,8 +185,28 @@ class Parser {
     Loc mutable_loc(loc_);
     if (found != std::string::npos) {
       found += sep + 1;
-      rule_stmt->lhs =
-          ParseExpr(&mutable_loc, TrimSpace(line.substr(0, found)));
+      std::string_view lhs = TrimSpace(line.substr(0, found));
+      std::string_view var_name;
+      if (line[found] == '=' && sep != std::string::npos) {
+        if (line[sep + 1] == ':')  // A double-colon rule
+          sep++;
+        var_name = ParseModifiers(line, sep + 1, found, rule_stmt);
+      }
+      if (!CheckVarName(var_name)) {
+        delete rule_stmt;
+        return;
+      }
+      if (rule_stmt->is_override || rule_stmt->is_export ||
+          rule_stmt->is_private) {
+        // Leave out the modifiers.
+        rule_stmt->lhs = Value::NewExpr(
+            loc_, ParseExpr(&mutable_loc, line.substr(0, sep + 1)),
+            Value::NewLiteral(" "),
+            ParseExpr(&mutable_loc,
+                      lhs.substr(var_name.data() - line.data())));
+      } else {
+        rule_stmt->lhs = ParseExpr(&mutable_loc, lhs);
+      }
       if (line[found] == ';') {
         rule_stmt->sep = RuleStmt::SEP_SEMICOLON;
       } else if (line[found] == '=') {
@@ -210,6 +232,48 @@ class Parser {
     after_rule_ = true;
   }
 
+  // Removes |word| from the beginning of |s|, if it's followed by another one.
+  static bool ConsumeModifier(std::string_view word, std::string_view* s) {
+    if (!HasPrefix(*s, word) || s->size() == word.size() ||
+        !isspace((*s)[word.size()]))
+      return false;
+    *s = TrimLeftSpace(s->substr(word.size()));
+    return true;
+  }
+
+  // Finds the modifiers in a target-specific assignment, between |begin| and
+  // the `=' at |equal|. Like in GNU make, they can't come from a variable.
+  // Returns the rest of the name.
+  static std::string_view ParseModifiers(std::string_view line,
+                                         size_t begin,
+                                         size_t equal,
+                                         RuleStmt* stmt) {
+    std::string_view name;
+    if (begin == equal)
+      return name;
+    std::string_view rhs;
+    AssignOp op;
+    ParseAssignStatement(line.substr(begin), equal - begin, &name, &rhs, &op);
+    while (true) {
+      if (ConsumeModifier("override", &name))
+        stmt->is_override = true;
+      else if (ConsumeModifier("export", &name))
+        stmt->is_export = true;
+      else if (ConsumeModifier("private", &name))
+        stmt->is_private = true;
+      else
+        return name;
+    }
+  }
+
+  // Only literal spaces are invalid, expanded ones are OK.
+  bool CheckVarName(std::string_view name) {
+    if (FindTwoOutsideParen(name, ' ', '\t') == std::string::npos)
+      return true;
+    Error("*** invalid variable name '" + std::string(name) + "'.");
+    return false;
+  }
+
   void ParseAssign(std::string_view line, size_t separator_pos) {
     if (separator_pos == 0) {
       Error("*** empty variable name ***");
@@ -220,11 +284,9 @@ class Parser {
     AssignOp op;
     ParseAssignStatement(line, separator_pos, &lhs, &rhs, &op);
 
-    // Only literal spaces are invalid, expanded ones are OK. `export' accepts a list of names.
-    if (!IsInExport() && FindTwoOutsideParen(lhs, ' ', '\t') != std::string::npos) {
-      Error("*** invalid variable name '" + std::string(lhs) + "'.");
+    // `export' accepts a list of names.
+    if (!IsInExport() && !CheckVarName(lhs))
       return;
-    }
 
     // If rhs starts with '$=', this is 'final assignment',
     // e.g., a combination of the assignment and
@@ -463,9 +525,6 @@ class Parser {
          static_cast<int>(AssignDirective::OVERRIDE)));
     if (HandleDirective(line, assign_directives_))
       return;
-    if (IsInExport()) {
-      CreateExport(line, true);
-    }
     ParseRuleOrAssign(line);
   }
 
@@ -475,7 +534,7 @@ class Parser {
          static_cast<int>(AssignDirective::EXPORT)));
     if (HandleDirective(line, assign_directives_))
       return;
-    CreateExport(line, true);
+    // The assignment also exports it.
     ParseRuleOrAssign(line);
   }
 

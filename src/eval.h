@@ -135,6 +135,7 @@ class Evaluator {
   void EvalIf(const IfStmt* stmt);
   void EvalInclude(const IncludeStmt* stmt);
   void EvalExport(const ExportStmt* stmt);
+  void Export(std::string_view names, bool is_export);
 
   Var* LookupVarForEval(Symbol name);
   Var* LookupVar(Symbol name);
@@ -158,6 +159,12 @@ class Evaluator {
   // The variables exported to the recipe of the current target, except for the
   // global ones.
   std::vector<std::pair<Symbol, std::string>> EvalTargetExports();
+
+  // Adds an expression to be expanded by the shell when the recipe runs. In the
+  // values from EvalTargetExports(), these are between the two marks.
+  static const char kDeferredBegin = '\1';
+  static const char kDeferredEnd = '\2';
+  void AppendDeferred(std::string_view expr, std::string* s) const;
 
   // The target being evaluated, or NULL. See ScopedTarget.
   const DepNode* current_target() const { return current_target_; }
@@ -285,6 +292,7 @@ class Evaluator {
   // error).
   std::vector<std::string> delayed_output_commands_;
   bool found_new_inputs_ = false;
+  bool mark_deferred_ = false;
 
   Symbol posix_sym_;
   bool is_posix_;

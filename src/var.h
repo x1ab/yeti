@@ -56,7 +56,8 @@ class Var : public Evaluable {
 
   virtual bool IsDefined() const { return true; }
 
-  virtual void AppendVar(Evaluator* ev, Value* v);
+  // |orig| is the original text of |v|.
+  virtual void AppendVar(Evaluator* ev, Value* v, std::string_view orig);
 
   virtual std::string_view String() const = 0;
 
@@ -77,9 +78,9 @@ class Var : public Evaluable {
   // Modifiers of target-specific variables: exported to the recipe, and not
   // inherited by the prerequisites.
   bool Export() const { return export_; }
-  void SetExport() { export_ = true; }
+  void SetExport(bool val) { export_ = val; }
   bool Private() const { return private_; }
-  void SetPrivate() { private_ = true; }
+  void SetPrivate(bool val) { private_ = val; }
 
   const std::vector<std::string>& VisibilityPrefix() const {
     return visibility_prefix_;
@@ -97,6 +98,9 @@ class Var : public Evaluable {
   void SetAssignOp(AssignOp op) { assign_op_ = op; }
 
   static Var* Undefined();
+
+  // A copy for another scope, which can be changed independently.
+  virtual Var* Copy() const;
 
  protected:
   Var();
@@ -133,12 +137,15 @@ class SimpleVar : public Var {
             Value* v);
 
   virtual const char* Flavor() const override { return "simple"; }
+  virtual Var* Copy() const override;
 
   virtual bool IsFunc(Evaluator* ev) const override;
 
   virtual void Eval(Evaluator* ev, std::string* s) const override;
 
-  virtual void AppendVar(Evaluator* ev, Value* v) override;
+  virtual void AppendVar(Evaluator* ev,
+                         Value* v,
+                         std::string_view orig) override;
 
   virtual std::string_view String() const override;
 
@@ -156,12 +163,15 @@ class RecursiveVar : public Var {
                std::string_view orig);
 
   virtual const char* Flavor() const override { return "recursive"; }
+  virtual Var* Copy() const override;
 
   virtual bool IsFunc(Evaluator* ev) const override;
 
   virtual void Eval(Evaluator* ev, std::string* s) const override;
 
-  virtual void AppendVar(Evaluator* ev, Value* v) override;
+  virtual void AppendVar(Evaluator* ev,
+                         Value* v,
+                         std::string_view orig) override;
 
   virtual std::string_view String() const override;
 
@@ -171,6 +181,29 @@ class RecursiveVar : public Var {
 
   Value* v_;
   std::string_view orig_;
+
+ private:
+  // The storage of |orig_| after an append.
+  std::string appended_;
+};
+
+// A target-specific += without an earlier value for the same target, as seen
+// while reading the makefile. It only has the appended part, as the rest isn't
+// known until the dependency graph is built. Before that, only the global value
+// is visible, like in GNU make.
+class TargetAppendVar : public RecursiveVar {
+ public:
+  TargetAppendVar(Symbol name,
+                  Value* v,
+                  VarOrigin origin,
+                  Frame* definition,
+                  Loc loc,
+                  std::string_view orig);
+
+  virtual void Eval(Evaluator* ev, std::string* s) const override;
+
+ private:
+  Symbol name_;
 };
 
 class UndefinedVar : public Var {

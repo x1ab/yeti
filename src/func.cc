@@ -630,9 +630,7 @@ void ShellFunc(const std::vector<Value*>& args, Evaluator* ev, std::string* s) {
                 cmd.c_str());
     }
     StripShellComment(&cmd);
-    *s += "$(";
-    *s += cmd;
-    *s += ")";
+    ev->AppendDeferred("$(" + cmd + ")", s);
     return;
   }
 

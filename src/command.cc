@@ -35,7 +35,9 @@ class AutoVar : public Var {
   AutoVar() : Var(VarOrigin::AUTOMATIC, nullptr, Loc()) {}
   virtual const char* Flavor() const override { return "undefined"; }
 
-  virtual void AppendVar(Evaluator*, Value*) override { CHECK(false); }
+  virtual void AppendVar(Evaluator*, Value*, std::string_view) override {
+    CHECK(false);
+  }
 
   virtual std::string_view String() const override {
     ERROR("$(value %s) is not implemented yet", sym_);
@@ -155,7 +157,7 @@ void AutoQuestionVar::EvalFor(const DepNode& n,
   if (ev->avoid_io()) {
     // Check timestamps using the shell at the start of rule execution
     // instead.
-    *s += "${KATI_NEW_INPUTS}";
+    ev->AppendDeferred("${KATI_NEW_INPUTS}", s);
     if (!ev->found_new_inputs()) {
       std::string def;
 
