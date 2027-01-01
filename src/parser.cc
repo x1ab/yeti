@@ -162,7 +162,17 @@ class Parser {
     ParseRuleOrAssign(line);
   }
 
+  // Removes the comment, except if it's after a `;', as that may be for the
+  // shell.
+  static std::string_view RemoveCommentBeforeRecipe(std::string_view line) {
+    size_t i = FindTwoOutsideParen(line, '#', ';');
+    if (i == std::string::npos || line[i] == ';')
+      return line;
+    return line.substr(0, i);
+  }
+
   void ParseRuleOrAssign(std::string_view line) {
+    line = RemoveCommentBeforeRecipe(line);
     size_t sep = FindThreeOutsideParen(line, ':', '=', ';');
     if (sep == std::string::npos || line[sep] == ';') {
       ParseRule(line, std::string::npos);
@@ -186,9 +196,9 @@ class Parser {
         return;
       }
       if (sep != std::string::npos) {
-        sep += orig_line_with_directives_.size() - line.size();
+        sep += line.data() - orig_line_with_directives_.data();
       }
-      line = orig_line_with_directives_;
+      line = RemoveCommentBeforeRecipe(orig_line_with_directives_);
     }
 
     line = TrimLeftSpace(line);
@@ -593,8 +603,11 @@ class Parser {
     if (found == directive_map.end())
       return false;
 
-    std::string_view rest = TrimRightSpace(
-        RemoveComment(TrimLeftSpace(line.substr(directive.size()))));
+    std::string_view rest =
+        RemoveComment(TrimLeftSpace(line.substr(directive.size())));
+    // After these, it can be the end of a value.
+    if (directive != "override" && directive != "export")
+      rest = TrimRightSpace(rest);
     (this->*found->second)(rest, directive);
     return true;
   }
