@@ -18,6 +18,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <math.h>
 //!!Sz: Replacing WEXITSTATUS of <sys/wait.h>...
 #if !defined(_WIN32)
 #	include <sys/wait.h>
@@ -28,9 +29,13 @@
 #	include <stdio.h>
 #	undef ERROR
 #define WEXITSTATUS(status) (status)
+int setenv(const char* name, const char* value, int overwrite);  // In main.cc
+int unsetenv(const char* name);
 #endif
 
 #include <cstdint>
+#include <optional>
+#include <string>
 #include <string_view>
 #include <unordered_map>
 #include <utility>
@@ -51,11 +56,38 @@ namespace {
 
 const double kNotExist = -2.0;
 const double kProcessing = -1.0;
+const double kAlwaysNew = HUGE_VAL;  // Newer than any file, so everything that depends on it gets remade.
+
+// Sets environment variables temporarily.
+class ScopedEnv {
+ public:
+  explicit ScopedEnv(const std::vector<std::pair<Symbol, std::string>>& vars) {
+    for (const auto& [name, value] : vars) {
+      const char* orig = getenv(name.c_str());
+      orig_.emplace_back(
+          name, orig ? std::optional<std::string>(orig) : std::nullopt);
+      setenv(name.c_str(), value.c_str(), 1);
+    }
+  }
+  ScopedEnv(const ScopedEnv&) = delete;
+  ScopedEnv& operator=(const ScopedEnv&) = delete;
+
+  ~ScopedEnv() {
+    for (const auto& [name, value] : orig_) {
+      if (value)
+        setenv(name.c_str(), value->c_str(), 1);
+      else
+        unsetenv(name.c_str());
+    }
+  }
+
+ private:
+  std::vector<std::pair<Symbol, std::optional<std::string>>> orig_;
+};
 
 class Executor {
  public:
   explicit Executor(Evaluator* ev) : ce_(ev), num_commands_(0) {
-    shell_ = ev->GetShell();
     shellflag_ = ev->GetShellFlag();
   }
 
@@ -88,12 +120,8 @@ class Executor {
 
     double latest = kProcessing;
     for (auto const& d : n.order_onlys) {
-      if (Exists(d.second->output.str())) {
-        continue;
-      }
-      double ts = ExecNode(*d.second, n.output.c_str());
-      if (latest < ts)
-        latest = ts;
+      // Updating an order-only prerequisite doesn't make the target outdated.
+      ExecNode(*d.second, n.output.c_str());
     }
 
     for (auto const& d : n.deps) {
@@ -108,6 +136,10 @@ class Executor {
     }
 
     auto commands = ce_.Eval(n);
+    Evaluator* ev = ce_.evaluator();
+    ScopedTarget target(ev, n);
+    const std::string shell = ev->GetShell();
+    ScopedEnv env(ev->EvalTargetExports());
     for (const Command& command : commands) {
       num_commands_ += 1;
       if (command.echo) {
@@ -116,7 +148,7 @@ class Executor {
       }
       if (!g_flags.is_dry_run) {
         std::string out;
-        int result = RunCommand(shell_, shellflag_, command.cmd.c_str(),
+        int result = RunCommand(shell, shellflag_, command.cmd.c_str(),
                                 RedirectStderr::STDOUT, &out);
         printf("%s", out.c_str());
         if (result != 0) {
@@ -132,16 +164,26 @@ class Executor {
       }
     }
 
-    done_[n.output] = output_ts;
-    return output_ts;
+    return done_[n.output] = GetUpdatedTimestamp(n, output_ts);
   }
 
   uint64_t Count() { return num_commands_; }
 
  private:
+  // The timestamp of a target after it has been remade.
+  static double GetUpdatedTimestamp(const DepNode& n, double old_ts) {
+    if (n.is_phony)
+      return kAlwaysNew;
+    double ts = old_ts;
+    if (!n.cmds.empty()) {
+      // The recipe may not have touched the file, so it can still be the same.
+      ts = g_flags.is_dry_run ? kAlwaysNew : GetTimestamp(n.output.c_str());
+    }
+    return ts == kNotExist ? kAlwaysNew : ts;
+  }
+
   CommandEvaluator ce_;
   std::unordered_map<Symbol, double> done_;
-  std::string shell_;
   std::string shellflag_;
   uint64_t num_commands_;
 };

@@ -32,19 +32,17 @@ struct Command {
   bool force_no_subshell;
 };
 
+// Must be called once, after the makefiles have been read.
+void DefineAutoVars();
+
 class CommandEvaluator {
  public:
   explicit CommandEvaluator(Evaluator* ev);
   std::vector<Command> Eval(const DepNode& n);
-  const DepNode* current_dep_node() const { return current_dep_node_; }
   Evaluator* evaluator() const { return ev_; }
-  bool found_new_inputs() const { return found_new_inputs_; }
-  void set_found_new_inputs(bool val) { found_new_inputs_ = val; }
 
  private:
   Evaluator* ev_;
-  const DepNode* current_dep_node_;
-  bool found_new_inputs_;
 };
 
 #endif  // COMMAND_H_

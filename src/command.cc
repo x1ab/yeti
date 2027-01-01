@@ -35,7 +35,9 @@ class AutoVar : public Var {
   AutoVar() : Var(VarOrigin::AUTOMATIC, nullptr, Loc()) {}
   virtual const char* Flavor() const override { return "undefined"; }
 
-  virtual void AppendVar(Evaluator*, Value*) override { CHECK(false); }
+  virtual void AppendVar(Evaluator*, Value*, std::string_view) override {
+    CHECK(false);
+  }
 
   virtual std::string_view String() const override {
     ERROR("$(value %s) is not implemented yet", sym_);
@@ -48,20 +50,32 @@ class AutoVar : public Var {
 
   virtual bool IsFunc(Evaluator*) const override { return true; }
 
+  virtual void Eval(Evaluator* ev, std::string* s) const override {
+    if (const DepNode* n = ev->current_target())
+      EvalFor(*n, ev, s);
+  }
+
  protected:
-  AutoVar(CommandEvaluator* ce, const char* sym) : ce_(ce), sym_(sym) {}
+  AutoVar(const char* sym) : sym_(sym) {}
   virtual ~AutoVar() = default;
 
-  CommandEvaluator* ce_;
+  virtual void EvalFor(const DepNode& n,
+                       Evaluator* ev,
+                       std::string* s) const = 0;
+
   const char* sym_;
 };
 
-#define DECLARE_AUTO_VAR_CLASS(name)                                  \
-  class name : public AutoVar {                                       \
-   public:                                                            \
-    name(CommandEvaluator* ce, const char* sym) : AutoVar(ce, sym) {} \
-    virtual ~name() = default;                                        \
-    virtual void Eval(Evaluator* ev, std::string* s) const override;  \
+#define DECLARE_AUTO_VAR_CLASS(name)                     \
+  class name : public AutoVar {                          \
+   public:                                               \
+    name(const char* sym) : AutoVar(sym) {}              \
+    virtual ~name() = default;                           \
+                                                         \
+   protected:                                            \
+    virtual void EvalFor(const DepNode& n,               \
+                         Evaluator* ev,                  \
+                         std::string* s) const override; \
   }
 
 DECLARE_AUTO_VAR_CLASS(AutoAtVar);
@@ -74,10 +88,14 @@ DECLARE_AUTO_VAR_CLASS(AutoNotImplementedVar);
 
 class AutoSuffixDVar : public AutoVar {
  public:
-  AutoSuffixDVar(CommandEvaluator* ce, const char* sym, Var* wrapped)
-      : AutoVar(ce, sym), wrapped_(wrapped) {}
+  AutoSuffixDVar(const char* sym, Var* wrapped)
+      : AutoVar(sym), wrapped_(wrapped) {}
   virtual ~AutoSuffixDVar() = default;
-  virtual void Eval(Evaluator* ev, std::string* s) const override;
+
+ protected:
+  virtual void EvalFor(const DepNode& n,
+                       Evaluator* ev,
+                       std::string* s) const override;
 
  private:
   Var* wrapped_;
@@ -85,78 +103,83 @@ class AutoSuffixDVar : public AutoVar {
 
 class AutoSuffixFVar : public AutoVar {
  public:
-  AutoSuffixFVar(CommandEvaluator* ce, const char* sym, Var* wrapped)
-      : AutoVar(ce, sym), wrapped_(wrapped) {}
+  AutoSuffixFVar(const char* sym, Var* wrapped)
+      : AutoVar(sym), wrapped_(wrapped) {}
   virtual ~AutoSuffixFVar() = default;
-  virtual void Eval(Evaluator* ev, std::string* s) const override;
+
+ protected:
+  virtual void EvalFor(const DepNode& n,
+                       Evaluator* ev,
+                       std::string* s) const override;
 
  private:
   Var* wrapped_;
 };
 
-void AutoAtVar::Eval(Evaluator*, std::string* s) const {
-  *s += ce_->current_dep_node()->output.str();
+void AutoAtVar::EvalFor(const DepNode& n, Evaluator*, std::string* s) const {
+  *s += n.output.str();
 }
 
-void AutoLessVar::Eval(Evaluator*, std::string* s) const {
-  auto& ai = ce_->current_dep_node()->actual_inputs;
+void AutoLessVar::EvalFor(const DepNode& n, Evaluator*, std::string* s) const {
+  auto& ai = n.actual_inputs;
   if (!ai.empty())
     *s += ai[0].str();
 }
 
-void AutoHatVar::Eval(Evaluator*, std::string* s) const {
+void AutoHatVar::EvalFor(const DepNode& n, Evaluator*, std::string* s) const {
   std::unordered_set<std::string_view> seen;
   WordWriter ww(s);
-  for (Symbol ai : ce_->current_dep_node()->actual_inputs) {
+  for (Symbol ai : n.actual_inputs) {
     if (seen.insert(ai.str()).second)
       ww.Write(ai.str());
   }
 }
 
-void AutoPlusVar::Eval(Evaluator*, std::string* s) const {
+void AutoPlusVar::EvalFor(const DepNode& n, Evaluator*, std::string* s) const {
   WordWriter ww(s);
-  for (Symbol ai : ce_->current_dep_node()->actual_inputs) {
+  for (Symbol ai : n.actual_inputs) {
     ww.Write(ai.str());
   }
 }
 
-void AutoStarVar::Eval(Evaluator*, std::string* s) const {
-  const DepNode* n = ce_->current_dep_node();
-  if (!n->output_pattern.IsValid())
+void AutoStarVar::EvalFor(const DepNode& n, Evaluator*, std::string* s) const {
+  if (!n.output_pattern.IsValid())
     return;
-  Pattern pat(n->output_pattern.str());
-  s->append(pat.Stem(n->output.str()));
+  Pattern pat(n.output_pattern.str());
+  s->append(pat.Stem(n.output.str()));
 }
 
-void AutoQuestionVar::Eval(Evaluator* ev, std::string* s) const {
+void AutoQuestionVar::EvalFor(const DepNode& n,
+                              Evaluator* ev,
+                              std::string* s) const {
   std::unordered_set<std::string_view> seen;
 
   if (ev->avoid_io()) {
     // Check timestamps using the shell at the start of rule execution
     // instead.
-    *s += "${KATI_NEW_INPUTS}";
-    if (!ce_->found_new_inputs()) {
+    ev->AppendDeferred("${KATI_NEW_INPUTS}", s);
+    if (!ev->found_new_inputs()) {
       std::string def;
 
       WordWriter ww(&def);
       ww.Write("KATI_NEW_INPUTS=$(find");
-      for (Symbol ai : ce_->current_dep_node()->actual_inputs) {
+      for (Symbol ai : n.actual_inputs) {
         if (seen.insert(ai.str()).second) {
           ww.Write(ai.str());
         }
       }
       ww.Write("$(test -e");
-      ww.Write(ce_->current_dep_node()->output.str());
+      ww.Write(n.output.str());
       ww.Write("&& echo -newer");
-      ww.Write(ce_->current_dep_node()->output.str());
+      ww.Write(n.output.str());
       ww.Write(")) && export KATI_NEW_INPUTS");
       ev->add_delayed_output_command(def);
-      ce_->set_found_new_inputs(true);
+      ev->set_found_new_inputs(true);
     }
   } else {
     WordWriter ww(s);
-    double target_age = GetTimestamp(ce_->current_dep_node()->output.str());
-    for (Symbol ai : ce_->current_dep_node()->actual_inputs) {
+    double target_age = GetTimestamp(n.output.str());
+    for (Symbol ai : n.actual_inputs) {
       if (seen.insert(ai.str()).second && GetTimestamp(ai.str()) > target_age) {
         ww.Write(ai.str());
       }
@@ -164,11 +187,15 @@ void AutoQuestionVar::Eval(Evaluator* ev, std::string* s) const {
   }
 }
 
-void AutoNotImplementedVar::Eval(Evaluator* ev, std::string*) const {
+void AutoNotImplementedVar::EvalFor(const DepNode&,
+                                    Evaluator* ev,
+                                    std::string*) const {
   ev->Error(StringPrintf("Automatic variable `$%s' isn't supported yet", sym_));
 }
 
-void AutoSuffixDVar::Eval(Evaluator* ev, std::string* s) const {
+void AutoSuffixDVar::EvalFor(const DepNode&,
+                             Evaluator* ev,
+                             std::string* s) const {
   std::string buf;
   wrapped_->Eval(ev, &buf);
   WordWriter ww(s);
@@ -177,7 +204,9 @@ void AutoSuffixDVar::Eval(Evaluator* ev, std::string* s) const {
   }
 }
 
-void AutoSuffixFVar::Eval(Evaluator* ev, std::string* s) const {
+void AutoSuffixFVar::EvalFor(const DepNode&,
+                             Evaluator* ev,
+                             std::string* s) const {
   std::string buf;
   wrapped_->Eval(ev, &buf);
   WordWriter ww(s);
@@ -205,13 +234,13 @@ void ParseCommandPrefixes(std::string_view* s, bool* echo, bool* ignore_error) {
 
 }  // namespace
 
-CommandEvaluator::CommandEvaluator(Evaluator* ev) : ev_(ev) {
-#define INSERT_AUTO_VAR(name, sym)                                      \
-  do {                                                                  \
-    Var* v = new name(this, sym);                                       \
-    Intern(sym).SetGlobalVar(v);                                        \
-    Intern(sym "D").SetGlobalVar(new AutoSuffixDVar(this, sym "D", v)); \
-    Intern(sym "F").SetGlobalVar(new AutoSuffixFVar(this, sym "F", v)); \
+void DefineAutoVars() {
+#define INSERT_AUTO_VAR(name, sym)                                \
+  do {                                                            \
+    Var* v = new name(sym);                                       \
+    Intern(sym).SetGlobalVar(v);                                  \
+    Intern(sym "D").SetGlobalVar(new AutoSuffixDVar(sym "D", v)); \
+    Intern(sym "F").SetGlobalVar(new AutoSuffixFVar(sym "F", v)); \
   } while (0)
   INSERT_AUTO_VAR(AutoAtVar, "@");
   INSERT_AUTO_VAR(AutoLessVar, "<");
@@ -224,13 +253,14 @@ CommandEvaluator::CommandEvaluator(Evaluator* ev) : ev_(ev) {
   INSERT_AUTO_VAR(AutoNotImplementedVar, "|");
 }
 
+CommandEvaluator::CommandEvaluator(Evaluator* ev) : ev_(ev) {}
+
 std::vector<Command> CommandEvaluator::Eval(const DepNode& n) {
   std::vector<Command> result;
   ev_->set_loc(n.loc);
-  ev_->set_current_scope(n.rule_vars);
+  ScopedTarget target(ev_, n);
   ev_->SetEvaluatingCommand(true);
-  current_dep_node_ = &n;
-  found_new_inputs_ = false;
+  ev_->set_found_new_inputs(false);
   for (Value* v : n.cmds) {
     ev_->set_loc(v->Location());
     const std::string&& cmds_buf = v->Eval(ev_);
@@ -279,7 +309,6 @@ std::vector<Command> CommandEvaluator::Eval(const DepNode& n) {
     ev_->clear_delayed_output_commands();
   }
 
-  ev_->set_current_scope(NULL);
   ev_->SetEvaluatingCommand(false);
 
   return result;

@@ -74,6 +74,7 @@ static char* realpath(const char* path, char* resolved_path) {
 #include <string_view>
 
 #include "affinity.h"
+#include "command.h"
 #include "eval.h"
 #include "exec.h"
 #include "file.h"
@@ -351,6 +352,7 @@ static int Run(const std::vector<Symbol>& targets,
     ScopedFrame frame(
         ev.Enter(FrameType::PHASE, "*dependency analysis*", Loc()));
     ScopedTimeReporter tr("make dep time");
+    DefineAutoVars();
     MakeDep(&ev, ev.rules(), ev.rule_vars(), targets, &nodes);
   }
 

@@ -142,6 +142,10 @@ struct NinjaNode {
   const DepNode* node;
   std::vector<Command> commands;
   int rule_id;
+  std::string shell;
+  std::string depfile;
+  std::string pool;
+  std::string tags;
 };
 
 class NinjaGenerator {
@@ -150,7 +154,6 @@ class NinjaGenerator {
       : ce_(ev),
         ev_(ev),
         rule_id_(0),
-        shell_(EscapeNinja(ev->GetShell())),
         shell_flags_(EscapeNinja(ev->GetShellFlag())),
         kati_binary_(GetExecutablePath()),
         start_time_(start_time),
@@ -211,6 +214,8 @@ class NinjaGenerator {
     nn.commands = ce_.Eval(node);
     nn.rule_id = nn.commands.empty() ? -1 : rule_id_++;
 
+    EvalRuleVars(node, &nn);
+
     for (auto const& [symbol, depnode] : node.deps) {
       PopulateNinjaNode(*depnode);
     }
@@ -220,6 +225,71 @@ class NinjaGenerator {
     for (auto const& [symbol, depnode] : node.validations) {
       PopulateNinjaNode(*depnode);
     }
+  }
+
+  // What belongs to the node besides its recipe.
+  void EvalRuleVars(const DepNode& node, NinjaNode* nn) {
+    ScopedTarget target(ev_, node);
+    if (!nn->commands.empty()) {
+      nn->shell = EscapeNinja(ev_->GetShell());
+      AddTargetExports(&nn->commands);
+      if (node.depfile_var) {
+        node.depfile_var->Eval(ev_, &nn->depfile);
+      }
+    }
+    if (node.ninja_pool_var) {
+      node.ninja_pool_var->Eval(ev_, &nn->pool);
+    }
+    if (node.tags_var) {
+      node.tags_var->Eval(ev_, &nn->tags);
+    }
+    // Don't let $(info) etc. in them add commands to the next recipe.
+    ev_->clear_delayed_output_commands();
+  }
+
+  // The global values are in env.sh, but these must be set for each recipe.
+  void AddTargetExports(std::vector<Command>* commands) {
+    const Symbol output = commands->front().output;
+    std::vector<Command> result;
+    auto add = [&](const std::string& cmd) {
+      Command& c = result.emplace_back(output);
+      c.cmd = cmd;
+      c.echo = false;
+      c.ignore_error = false;
+      c.force_no_subshell = true;
+    };
+
+    std::string cmd;
+    ev_->set_found_new_inputs(false);
+    for (const auto& [name, value] : ev_->EvalTargetExports()) {
+      cmd += cmd.empty() ? "export " : " ";
+      cmd += name.str();
+      cmd += "='";
+      // Only the deferred parts are for the shell, the rest is literal.
+      // Newlines become spaces, like in the result of $(shell).
+      int depth = 0;
+      for (char c : value) {
+        if (c == Evaluator::kDeferredBegin) {
+          if (depth++ == 0)
+            cmd += "'\"$(printf %s \"";
+        } else if (c == Evaluator::kDeferredEnd) {
+          if (--depth == 0)
+            cmd += "\" | tr '\\n' ' ')\"'";
+        } else if (c == '\'' && depth == 0) {
+          cmd += "'\\''";
+        } else {
+          cmd += c;
+        }
+      }
+      cmd += '\'';
+    }
+    if (cmd.empty())
+      return;
+    // The values can depend on these.
+    for (const std::string& delayed : ev_->delayed_output_commands())
+      add(delayed);
+    add(cmd);
+    commands->insert(commands->begin(), result.begin(), result.end());
   }
 
   std::string_view TranslateCommand(const char* in, std::string* cmd_buf) {
@@ -407,11 +477,11 @@ class NinjaGenerator {
     }
   }
 
-  bool GetDepfile(const DepNode* node,
+  bool GetDepfile(const NinjaNode& nn,
                   std::string* cmd_buf,
                   std::string* depfile) {
-    if (node->depfile_var) {
-      node->depfile_var->Eval(ev_, depfile);
+    if (nn.node->depfile_var) {
+      *depfile = nn.depfile;
       return true;
     }
     if (!g_flags.detect_depfiles)
@@ -426,9 +496,8 @@ class NinjaGenerator {
   void EmitDepfile(const NinjaNode& nn,
                    std::string* cmd_buf,
                    std::ostream& out) {
-    const DepNode* node = nn.node;
     std::string depfile;
-    if (!GetDepfile(node, cmd_buf, &depfile))
+    if (!GetDepfile(nn, cmd_buf, &depfile))
       return;
     out << " depfile = " << depfile << "\n";
     out << " deps = gcc\n";
@@ -462,10 +531,10 @@ class NinjaGenerator {
       if (cmd_buf.size() > 100 * 1000) {
         out << " rspfile = $out.rsp\n";
         out << " rspfile_content = " << cmd_buf << "\n";
-        out << " command = " << shell_ << " $out.rsp\n";
+        out << " command = " << nn.shell << " $out.rsp\n";
       } else {
         EscapeShell(&cmd_buf);
-        out << " command = " << shell_ << ' ' << shell_flags_ << " \""
+        out << " command = " << nn.shell << ' ' << shell_flags_ << " \""
             << cmd_buf << "\"\n";
       }
       if (node->is_restat) {
@@ -535,14 +604,9 @@ class NinjaGenerator {
 
     out << "\n";
 
-    std::string pool;
-    if (node->ninja_pool_var) {
-      node->ninja_pool_var->Eval(ev_, &pool);
-    }
-
-    if (pool != "") {
-      if (pool != "none") {
-        out << " pool = " << pool << "\n";
+    if (nn.pool != "") {
+      if (nn.pool != "none") {
+        out << " pool = " << nn.pool << "\n";
       }
     } else if (g_flags.default_pool && rule_name != "phony") {
       out << " pool = " << g_flags.default_pool << "\n";
@@ -552,12 +616,8 @@ class NinjaGenerator {
     if (node->is_phony && g_flags.use_ninja_phony_output) {
       out << " phony_output = true\n";
     }
-    if (node->tags_var) {
-      std::string tags;
-      node->tags_var->Eval(ev_, &tags);
-      if (!tags.empty()) {
-        out << " tags = " << tags << "\n";
-      }
+    if (!nn.tags.empty()) {
+      out << " tags = " << nn.tags << "\n";
     }
     if (node->is_default_target) {
       std::unique_lock<std::mutex> lock(mu_);
@@ -761,7 +821,6 @@ class NinjaGenerator {
   Evaluator* ev_;
   SymbolSet done_;
   int rule_id_;
-  const std::string shell_;
   const std::string shell_flags_;
   std::map<std::string, std::string> used_envs_;
   const std::string kati_binary_;

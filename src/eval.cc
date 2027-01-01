@@ -31,6 +31,7 @@
 #include <string.h>
 #include <algorithm>
 
+#include "dep.h"
 #include "expr.h"
 #include "file.h"
 #include "file_cache.h"
@@ -287,13 +288,24 @@ Var* Evaluator::EvalRHS(Symbol lhs,
     case AssignOp::PLUS_EQ: {
       prev = LookupVarInCurrentScope(lhs);
       if (!prev->IsDefined()) {
-        result = new RecursiveVar(rhs_v, origin, current_frame, loc_, orig_rhs);
+        result = current_scope_
+                     ? new TargetAppendVar(lhs, rhs_v, origin, current_frame,
+                                           loc_, orig_rhs)
+                     : new RecursiveVar(rhs_v, origin, current_frame, loc_,
+                                        orig_rhs);
       } else if (prev->ReadOnly()) {
         Error(StringPrintf("*** cannot assign to readonly variable: %s",
                            lhs.c_str()));
       } else {
         result = prev;
-        result->AppendVar(this, rhs_v);
+        // Like with the other operators, these win over the makefile.
+        if (is_override ||
+            (prev->Origin() != VarOrigin::OVERRIDE &&
+             (prev->Origin() != VarOrigin::COMMAND_LINE || is_commandline_))) {
+          result->AppendVar(this, rhs_v, orig_rhs);
+          if (is_override)
+            result->SetOrigin(origin);
+        }
         *needs_assign = false;
       }
       break;
@@ -343,13 +355,11 @@ void Evaluator::EvalAssign(const AssignStmt* stmt) {
   }
 
   bool needs_assign;
-  Var* var =
-      EvalRHS(lhs, stmt->rhs, stmt->orig_rhs, stmt->op,
-              stmt->directive == AssignDirective::OVERRIDE, &needs_assign);
+  Var* var = EvalRHS(lhs, stmt->rhs, stmt->orig_rhs, stmt->op,
+                     stmt->IsOverride(), &needs_assign);
   if (needs_assign) {
     bool readonly;
-    lhs.SetGlobalVar(var, stmt->directive == AssignDirective::OVERRIDE,
-                     &readonly);
+    lhs.SetGlobalVar(var, stmt->IsOverride(), &readonly);
     if (readonly) {
       Error(StringPrintf("*** cannot assign to readonly variable: %s",
                          lhs.c_str()));
@@ -432,16 +442,35 @@ void Evaluator::EvalRuleSpecificAssign(const std::vector<Symbol>& targets,
   ParseAssignStatement(after_targets, separator_pos, &var_name, &rhs_string,
                        &assign_op);
   Symbol var_sym = Intern(var_name);
+  // Keep the value, as it may only be in a temporary string.
+  rhs_string = Intern(rhs_string).str();
   bool is_final = (stmt->sep == RuleStmt::SEP_FINALEQ);
   for (Symbol target : targets) {
+    const bool is_pattern = target.str().find('%') != std::string::npos;
+    AssignOp op = assign_op;
+    if (op == AssignOp::QUESTION_EQ && !is_pattern) {
+      // Like in GNU make, this only depends on what has been read so far, not
+      // on the patterns and the parents of the target. (For a pattern it can
+      // only be decided later, for each target.) If the target already has the
+      // variable, its modifiers still change below.
+      auto found = rule_vars_.find(target);
+      if ((found == rule_vars_.end() ||
+           !found->second->Peek(var_sym)->IsDefined()) &&
+          var_sym.PeekGlobalVar()->IsDefined())
+        continue;
+      op = AssignOp::EQ;
+    }
+
     auto p = rule_vars_.emplace(target, nullptr);
     if (p.second) {
       p.first->second = new Vars;
     }
 
     Value* rhs;
+    std::string_view orig_rhs;
     if (rhs_string.empty()) {
       rhs = stmt->rhs;
+      orig_rhs = stmt->orig_rhs;
     } else if (stmt->rhs) {
       std::string_view sep(stmt->sep == RuleStmt::SEP_SEMICOLON ? " ; "
                                                                 : " = ");
@@ -450,23 +479,55 @@ void Evaluator::EvalRuleSpecificAssign(const std::vector<Symbol>& targets,
     } else {
       rhs = Value::NewLiteral(rhs_string);
     }
+    if (!rhs_string.empty()) {
+      // The value comes from an expanded variable, so there's no original text.
+      orig_rhs = rhs_string;
+    }
+
+    if (is_pattern && op == AssignOp::COLON_EQ) {
+      // The other variables of the pattern aren't visible yet.
+      rhs = Value::NewLiteral(Intern(rhs->Eval(this)).str());
+    }
 
     current_scope_ = p.first->second;
     if (var_sym == kKatiReadonlySym) {
       MarkVarsReadonly(rhs);
     } else {
       bool needs_assign;
-      Var* rhs_var = EvalRHS(var_sym, rhs, std::string_view("*TODO*"),
-                             assign_op, false, &needs_assign);
+      Var* rhs_var = EvalRHS(var_sym, rhs, orig_rhs, assign_op,
+                             stmt->is_override, &needs_assign);
+      const Var* global = var_sym.PeekGlobalVar();
+      if (global->Origin() == VarOrigin::COMMAND_LINE &&
+          rhs_var->Origin() == VarOrigin::FILE) {
+        // The command line wins. This must be decided now, as the value can
+        // already be used (or appended to, with `override') by the next line.
+        if (needs_assign)
+          delete rhs_var;
+        rhs_var = global->Copy();
+        needs_assign = true;
+        op = AssignOp::EQ;
+      }
       if (needs_assign) {
         bool readonly;
-        rhs_var->SetAssignOp(assign_op);
+        rhs_var->SetAssignOp(op);
         current_scope_->Assign(var_sym, rhs_var, &readonly);
         if (readonly) {
           Error(StringPrintf("*** cannot assign to readonly variable: %s",
-                             var_name));
+                             var_sym.c_str()));
+        }
+        // It can still be the old one, if that's from an `override'.
+        rhs_var = current_scope_->Peek(var_sym);
+        if (rhs_var->op() == AssignOp::PLUS_EQ && op != AssignOp::PLUS_EQ) {
+          // Like in GNU make, that keeps its value, but not what it was
+          // appended to.
+          rhs_var = rhs_var->Copy();
+          rhs_var->SetAssignOp(AssignOp::EQ);
+          current_scope_->Assign(var_sym, rhs_var, &readonly);
         }
       }
+      // Like in GNU make, the last assignment decides these.
+      rhs_var->SetExport(stmt->is_export);
+      rhs_var->SetPrivate(stmt->is_private);
       if (is_final) {
         rhs_var->SetReadOnly();
       }
@@ -632,8 +693,8 @@ void Evaluator::DoInclude(const std::string& fname) {
   }
 
   Var* var_list = LookupVar(Intern("MAKEFILE_LIST"));
-  var_list->AppendVar(
-      this, Value::NewLiteral(Intern(TrimLeadingCurdir(fname)).str()));
+  std::string_view name = Intern(TrimLeadingCurdir(fname)).str();
+  var_list->AppendVar(this, Value::NewLiteral(name), name);
   for (Stmt* stmt : mk.stmts()) {
     LOG("%s", stmt->DebugString().c_str());
     stmt->Eval(this);
@@ -690,7 +751,8 @@ void Evaluator::EvalExport(const ExportStmt* stmt) {
       lhs = tok;
     } else if (equal_index == 0 ||
                (equal_index == 1 &&
-                (tok[0] == ':' || tok[0] == '?' || tok[0] == '+'))) {
+                (tok[0] == ':' || tok[0] == '?' || tok[0] == '+')) ||
+               tok.substr(0, 3) == "::=") {
       // Do not export tokens after an assignment.
       break;
     } else {
@@ -943,4 +1005,45 @@ void Evaluator::SetEvaluatingCommand(bool evaluating_command) {
   is_evaluating_command_ = evaluating_command;
 }
 
+std::vector<std::pair<Symbol, std::string>> Evaluator::EvalTargetExports() {
+  std::vector<std::pair<Symbol, std::string>> result;
+  if (!current_scope_)
+    return result;
+  for (const auto& p : *current_scope_) {
+    auto found = exports_.find(p.first);
+    if (p.second->Export() || (found != exports_.end() && found->second))
+      result.emplace_back(p.first, "");
+  }
+  std::sort(result.begin(), result.end(), [](const auto& a, const auto& b) {
+    return a.first.str() < b.first.str();
+  });
+  mark_deferred_ = avoid_io_;
+  for (auto& p : result) {
+    p.second = EvalVar(p.first);
+  }
+  mark_deferred_ = false;
+  return result;
+}
+
+void Evaluator::AppendDeferred(std::string_view expr, std::string* s) const {
+  if (mark_deferred_)
+    *s += kDeferredBegin;
+  *s += expr;
+  if (mark_deferred_)
+    *s += kDeferredEnd;
+}
+
 SymbolSet Evaluator::used_undefined_vars_;
+
+ScopedTarget::ScopedTarget(Evaluator* ev, const DepNode& n)
+    : ev_(ev),
+      orig_scope_(ev->current_scope_),
+      orig_target_(ev->current_target_) {
+  ev->current_scope_ = n.rule_vars;
+  ev->current_target_ = &n;
+}
+
+ScopedTarget::~ScopedTarget() {
+  ev_->current_scope_ = orig_scope_;
+  ev_->current_target_ = orig_target_;
+}

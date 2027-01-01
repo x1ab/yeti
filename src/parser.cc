@@ -27,6 +27,7 @@
 #include "stats.h"
 #include "stmt.h"
 #include "strutil.h"
+#include "symtab.h"
 
 class Parser {
   struct IfState {
@@ -103,6 +104,28 @@ class Parser {
     return ::ParseExpr(loc, s, opt);
   }
 
+  // Also returns the original text for $(value), which has no comment.
+  Value* ParseRhs(Loc* loc,
+                  std::string_view s,
+                  ParseExprOpt opt,
+                  std::string_view* orig) {
+    size_t unused;
+    size_t comment = s.size();
+    Value* v = ParseExprImpl(loc, s, NULL, opt, &unused, false, &comment);
+    *orig = s.substr(0, comment);
+    if (opt == ParseExprOpt::NORMAL &&
+        orig->find("\\#") != std::string_view::npos) {
+      std::string buf;
+      for (size_t i = 0; i < orig->size(); i++) {
+        if ((*orig)[i] != '\\' || i + 1 == orig->size() ||
+            (*orig)[i + 1] != '#')
+          buf += (*orig)[i];
+      }
+      *orig = Intern(buf).str();
+    }
+    return v;
+  }
+
   void ParseLine(std::string_view line) {
     if (!define_name_.empty()) {
       ParseInsideDefine(line);
@@ -147,6 +170,8 @@ class Parser {
       ParseAssign(line, sep);
     } else if (sep + 1 < line.size() && line[sep + 1] == '=') {
       ParseAssign(line, sep + 1);
+    } else if (line.substr(sep, 3) == "::=") {
+      ParseAssign(line, sep + 2);
     } else if (line[sep] == ':') {
       ParseRule(line, sep);
     } else {
@@ -181,8 +206,21 @@ class Parser {
     Loc mutable_loc(loc_);
     if (found != std::string::npos) {
       found += sep + 1;
-      rule_stmt->lhs =
-          ParseExpr(&mutable_loc, TrimSpace(line.substr(0, found)));
+      std::string_view lhs = TrimSpace(line.substr(0, found));
+      std::string_view var_name;
+      if (line[found] == '=' && sep != std::string::npos)
+        var_name = ParseModifiers(line, sep + 1, found, rule_stmt);
+      if (rule_stmt->is_override || rule_stmt->is_export ||
+          rule_stmt->is_private) {
+        // Leave out the modifiers.
+        rule_stmt->lhs = Value::NewExpr(
+            loc_, ParseExpr(&mutable_loc, line.substr(0, sep + 1)),
+            Value::NewLiteral(" "),
+            ParseExpr(&mutable_loc,
+                      lhs.substr(var_name.data() - line.data())));
+      } else {
+        rule_stmt->lhs = ParseExpr(&mutable_loc, lhs);
+      }
       if (line[found] == ';') {
         rule_stmt->sep = RuleStmt::SEP_SEMICOLON;
       } else if (line[found] == '=') {
@@ -198,7 +236,8 @@ class Parser {
                              ? ParseExprOpt::COMMAND
                              : ParseExprOpt::NORMAL;
       rule_stmt->rhs =
-          ParseExpr(&mutable_loc, TrimLeftSpace(line.substr(found + 1)), opt);
+          ParseRhs(&mutable_loc, TrimLeftSpace(line.substr(found + 1)), opt,
+                   &rule_stmt->orig_rhs);
     } else {
       rule_stmt->lhs = ParseExpr(&mutable_loc, line);
       rule_stmt->sep = RuleStmt::SEP_NULL;
@@ -206,6 +245,40 @@ class Parser {
     }
     out_stmts_->push_back(rule_stmt);
     after_rule_ = true;
+  }
+
+  // Removes |word| from the beginning of |s|, if it's followed by another one.
+  static bool ConsumeModifier(std::string_view word, std::string_view* s) {
+    if (!HasPrefix(*s, word) || s->size() == word.size() ||
+        !isspace((*s)[word.size()]))
+      return false;
+    *s = TrimLeftSpace(s->substr(word.size()));
+    return true;
+  }
+
+  // Finds the modifiers in a target-specific assignment, between |begin| and
+  // the `=' at |equal|. Like in GNU make, they can't come from a variable.
+  // Returns the rest of the name.
+  static std::string_view ParseModifiers(std::string_view line,
+                                         size_t begin,
+                                         size_t equal,
+                                         RuleStmt* stmt) {
+    std::string_view name;
+    if (begin == equal)
+      return name;
+    std::string_view rhs;
+    AssignOp op;
+    ParseAssignStatement(line.substr(begin), equal - begin, &name, &rhs, &op);
+    while (true) {
+      if (ConsumeModifier("override", &name))
+        stmt->is_override = true;
+      else if (ConsumeModifier("export", &name))
+        stmt->is_export = true;
+      else if (ConsumeModifier("private", &name))
+        stmt->is_private = true;
+      else
+        return name;
+    }
   }
 
   void ParseAssign(std::string_view line, size_t separator_pos) {
@@ -232,8 +305,8 @@ class Parser {
     Loc mutable_loc(loc_);
     stmt->set_loc(loc_);
     stmt->lhs = ParseExpr(&mutable_loc, lhs);
-    stmt->rhs = ParseExpr(&mutable_loc, rhs);
-    stmt->orig_rhs = rhs;
+    stmt->rhs =
+        ParseRhs(&mutable_loc, rhs, ParseExprOpt::NORMAL, &stmt->orig_rhs);
     stmt->op = op;
     stmt->directive = current_directive_;
     stmt->is_final = is_final;
@@ -252,6 +325,21 @@ class Parser {
   }
 
   void ParseDefine(std::string_view line, std::string_view) {
+    // An optional assignment operator can follow the name (GNU make 3.82+).
+    define_op_ = AssignOp::EQ;
+    size_t sep = FindOutsideParen(line, '=');
+    if (sep == 0) {
+      line = std::string_view();
+    } else if (sep != std::string::npos) {
+      std::string_view rest;
+      ParseAssignStatement(line, sep, &line, &rest, &define_op_);
+      if (!line.empty() && (line.back() == ':' || line.back() == '!')) {
+        Error("*** unsupported assignment operator in `define' directive.");
+      }
+      if (!rest.empty()) {
+        WARN_LOC(loc_, "extraneous text after `define' directive");
+      }
+    }
     if (line.empty()) {
       Error("*** empty variable name.");
       return;
@@ -292,7 +380,7 @@ class Parser {
       rhs = buf_.substr(define_start_, l_ - define_start_ - 1);
     stmt->rhs = ParseExpr(&mutable_loc, rhs, ParseExprOpt::DEFINE);
     stmt->orig_rhs = rhs;
-    stmt->op = AssignOp::EQ;
+    stmt->op = define_op_;
     stmt->directive = current_directive_;
     out_stmts_->push_back(stmt);
     define_name_ = std::string_view();
@@ -506,6 +594,7 @@ class Parser {
   std::vector<Stmt*>* out_stmts_;
 
   std::string_view define_name_;
+  AssignOp define_op_ = AssignOp::EQ;
   int num_define_nest_ = 0;
   size_t define_start_;
   int define_start_line_;
@@ -599,6 +688,8 @@ void ParseAssignStatement(std::string_view line,
   switch (line[sep - 1]) {
     case ':':
       lhs_end--;
+      if (lhs_end > 0 && line[lhs_end - 1] == ':')  // `::=' is the same as `:=', as in GNU make (#25)
+        lhs_end--;
       *op = AssignOp::COLON_EQ;
       break;
     case '+':
