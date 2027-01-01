@@ -433,20 +433,20 @@ void Vars::Assign(Symbol name, Var* v, bool* readonly) {
 SymbolSet Vars::used_env_vars_;
 
 ScopedVar::ScopedVar(Vars* vars, Symbol name, Var* var)
-    : vars_(vars), orig_(NULL) {
+    : vars_(vars), orig_(NULL), name_(name) {
   auto p = vars->emplace(name, var);
-  iter_ = p.first;
   if (!p.second) {
-    orig_ = iter_->second;
-    iter_->second = var;
+    orig_ = p.first->second;
+    p.first->second = var;
   }
 }
 
 ScopedVar::~ScopedVar() {
+  // Variables added since then may have invalidated the iterators.
   if (orig_) {
-    iter_->second = orig_;
+    (*vars_)[name_] = orig_;
   } else {
-    vars_->erase(iter_);
+    vars_->erase(name_);
   }
 }
 
