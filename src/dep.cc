@@ -330,12 +330,16 @@ class DepBuilder {
              const std::unordered_map<Symbol, Vars*>& rule_vars)
       : ev_(ev),
         rule_vars_(rule_vars),
+        rule_var_patterns_(ev->rule_var_patterns()),
         implicit_rules_(new RuleTrie()),
         depfile_var_name_(Intern(".KATI_DEPFILE")),
         implicit_outputs_var_name_(Intern(".KATI_IMPLICIT_OUTPUTS")),
         ninja_pool_var_name_(Intern(".KATI_NINJA_POOL")),
         validations_var_name_(Intern(".KATI_VALIDATIONS")),
         tags_var_name_(Intern(".KATI_TAGS")) {
+    std::stable_sort(
+        rule_var_patterns_.begin(), rule_var_patterns_.end(),
+        [](Symbol a, Symbol b) { return a.str().size() < b.str().size(); });
     ScopedTimeReporter tr("make dep (populate)");
     PopulateRules(rules);
     // TODO?
@@ -487,7 +491,9 @@ class DepBuilder {
         cur_rule_vars_.reset(new Vars);
         ev_->set_current_scope(cur_rule_vars_.get());
         ScopedVars sv;
-        ApplyRuleVars({vars}, false, NULL, &n, &sv);
+        std::vector<Vars*> layers{vars};
+        AddPatternVars(p.first, &layers);
+        ApplyRuleVars(layers, false, NULL, &n, &sv);
         n.rule_vars = cur_rule_vars_.get();
         ScopedTarget target(ev_, n);
         implicit_outputs_var->Eval(ev_, &implicit_outputs);
@@ -639,19 +645,34 @@ class DepBuilder {
       layers->insert(layers->begin(), vars);
   }
 
+  // Adds the variables of all the matching patterns, before the others. Like in
+  // GNU make, it doesn't matter which rule builds the target, and the longer
+  // (i.e. more specific) patterns win.
+  void AddPatternVars(Symbol output, std::vector<Vars*>* layers) {
+    std::vector<Vars*> found;
+    for (Symbol pattern : rule_var_patterns_) {
+      if (Pattern(pattern.str()).Match(output.str()))
+        found.push_back(LookupRuleVars(pattern));
+    }
+    layers->insert(layers->begin(), found.begin(), found.end());
+  }
+
   // Applies a target- or pattern-specific variable on the one it would hide:
   // that can be from a pattern, inherited from a parent target, or global.
   // Returns the one to be used, which can be either of them, or a new one. The
   // command line has already been considered when |var| was read.
+  // |has_pattern_value| is set if |old_var| comes from another pattern.
   Var* CombineVars(Symbol name,
                    Var* old_var,
                    Var* var,
+                   bool has_pattern_value,
                    Frame* frame,
                    const Loc& loc) {
     // Only a pattern can have this (see EvalRuleSpecificAssign()). Like in GNU
     // make, a value inherited from a parent target doesn't matter here.
     if (var->op() == AssignOp::QUESTION_EQ)
-      return name.PeekGlobalVar()->IsDefined() ? old_var : var;
+      return has_pattern_value || name.PeekGlobalVar()->IsDefined() ? old_var
+                                                                    : var;
     if (var->op() != AssignOp::PLUS_EQ || !old_var->IsDefined())
       return var;
 
@@ -694,6 +715,12 @@ class DepBuilder {
     for (const Vars* vars : layers) {
       for (const auto& [name, var] : *vars) {
         CHECK(var);
+        bool has_pattern_value = false;
+        if (var->op() == AssignOp::QUESTION_EQ) {
+          // Only the patterns can have this, and they are the first ones.
+          for (size_t i = 0; layers[i] != vars; i++)
+            has_pattern_value |= layers[i]->Peek(name)->IsDefined();
+        }
         if (name == implicit_outputs_var_name_ ||
             name == validations_var_name_ || (skip_private && var->Private()))
           continue;
@@ -705,12 +732,13 @@ class DepBuilder {
         if (node_var) {
           *node_var =
               CombineVars(name, *node_var ? *node_var : ev_->LookupVar(name),
-                          var, frame, n->loc);
+                          var, has_pattern_value, frame, n->loc);
           continue;
         }
 
         Var* old_var = ev_->LookupVar(name);
-        Var* new_var = CombineVars(name, old_var, var, frame, n->loc);
+        Var* new_var =
+            CombineVars(name, old_var, var, has_pattern_value, frame, n->loc);
         if (new_var != old_var)
           sv->emplace_back(new ScopedVar(cur_rule_vars_.get(), name, new_var));
       }
@@ -742,7 +770,6 @@ class DepBuilder {
         return true;
       }
       CHECK((*pattern_rule)->output_patterns.size() == 1);
-      AddRuleVars((*pattern_rule)->output_patterns[0], layers);
       return true;
     }
 
@@ -764,10 +791,6 @@ class DepBuilder {
       *pattern_rule = irule;
       if (rule_merger != nullptr)
         return true;
-      if (!layers->empty()) {
-        CHECK(irule->outputs.size() == 1);
-        AddRuleVars(irule->outputs[0], layers);
-      }
       return true;
     }
 
@@ -810,6 +833,7 @@ class DepBuilder {
     else
       RuleMerger().FillDepNode(output, pattern_rule.get(), n);
 
+    AddPatternVars(output, &layers);
     ScopedVars sv;
     ScopedFrame frame(ev_->Enter(FrameType::DEPENDENCY, output.str(), n->loc));
     ApplyRuleVars(layers, false, frame.Current(), n, &sv);
@@ -997,6 +1021,7 @@ class DepBuilder {
   };
   std::map<Symbol, RuleMerger, TargetComp> rules_;
   const std::unordered_map<Symbol, Vars*>& rule_vars_;
+  std::vector<Symbol> rule_var_patterns_;
   std::unique_ptr<Vars> cur_rule_vars_;
 
   std::unique_ptr<RuleTrie> implicit_rules_;

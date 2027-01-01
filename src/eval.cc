@@ -460,6 +460,8 @@ void Evaluator::EvalRuleSpecificAssign(const std::vector<Symbol>& targets,
     auto p = rule_vars_.emplace(target, nullptr);
     if (p.second) {
       p.first->second = new Vars;
+      if (is_pattern)
+        rule_var_patterns_.push_back(target);
     }
 
     Value* rhs;

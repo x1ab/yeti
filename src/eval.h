@@ -154,6 +154,10 @@ class Evaluator {
   const std::unordered_map<Symbol, Vars*>& rule_vars() const {
     return rule_vars_;
   }
+  // The patterns in rule_vars(), in the order of their first use.
+  const std::vector<Symbol>& rule_var_patterns() const {
+    return rule_var_patterns_;
+  }
   const std::unordered_map<Symbol, bool>& exports() const { return exports_; }
   // The variables exported to the recipe of the current target, except for the
   // global ones.
@@ -263,6 +267,7 @@ class Evaluator {
                               size_t separator_pos);
 
   std::unordered_map<Symbol, Vars*> rule_vars_;
+  std::vector<Symbol> rule_var_patterns_;
   std::vector<const Rule*> rules_;
   std::unordered_map<Symbol, bool> exports_;
   std::set<Symbol> symbols_for_eval_;
