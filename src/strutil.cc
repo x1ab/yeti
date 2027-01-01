@@ -154,8 +154,13 @@ bool Pattern::Match(std::string_view str) const {
   return MatchImpl(str);
 }
 
+bool Pattern::MatchTarget(std::string_view str) const {
+  return str.size() >= pat_.size() && Match(str);
+}
+
 bool Pattern::MatchImpl(std::string_view str) const {
-  return (HasPrefix(str, pat_.substr(0, percent_index_)) &&
+  return (str.size() + 1 >= pat_.size() &&
+          HasPrefix(str, pat_.substr(0, percent_index_)) &&
           HasSuffix(str, pat_.substr(percent_index_ + 1)));
 }
 

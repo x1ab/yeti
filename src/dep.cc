@@ -592,7 +592,7 @@ class DepBuilder {
     Symbol matched;
     for (Symbol output_pattern : rule->output_patterns) {
       Pattern pat(output_pattern.str());
-      if (pat.Match(output.str())) {
+      if (pat.MatchTarget(output.str())) {
         bool ok = true;
         for (Symbol input : rule->inputs) {
           std::string buf;
@@ -642,7 +642,7 @@ class DepBuilder {
   void AddPatternVars(Symbol output, std::vector<Vars*>* layers) {
     std::vector<size_t> found;
     for (size_t i = 0; i < pattern_assigns_.size(); i++) {
-      if (Pattern(pattern_assigns_[i].target.str()).Match(output.str()))
+      if (Pattern(pattern_assigns_[i].target.str()).MatchTarget(output.str()))
         found.push_back(i);
     }
     if (found.empty())
