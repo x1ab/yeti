@@ -198,6 +198,8 @@ class Evaluator {
 
   void PrintIncludeStack();
   void Error(const std::string& msg);
+  // In Ninja mode, this makes the generated command fail instead.
+  void RecipeError(const Loc& loc, const std::string& msg);
 
   void in_bootstrap();
   void in_command_line();

@@ -618,6 +618,7 @@ void Evaluator::EvalRule(const RuleStmt* stmt) {
 
   if (stmt->sep == RuleStmt::SEP_SEMICOLON) {
     rule->cmds.push_back(stmt->rhs);
+    stmt->rhs->WarnSyntaxError();
   }
 
   for (Symbol o : rule->outputs) {
@@ -656,6 +657,7 @@ void Evaluator::EvalCommand(const CommandStmt* stmt) {
   }
 
   last_rule_->cmds.push_back(stmt->expr);
+  stmt->expr->WarnSyntaxError();
   if (last_rule_->cmd_lineno == 0)
     last_rule_->cmd_lineno = stmt->loc().lineno;
   LOG("Command: %s", Value::DebugString(stmt->expr).c_str());
@@ -983,6 +985,17 @@ void Evaluator::PrintIncludeStack() {
 void Evaluator::Error(const std::string& msg) {
   PrintIncludeStack();
   ERROR_LOC(loc_, "%s", msg.c_str());
+}
+
+void Evaluator::RecipeError(const Loc& loc, const std::string& msg) {
+  loc_ = loc;
+  if (avoid_io_) {
+    add_delayed_output_command(
+        StringPrintf("echo -e \"%s:%d: *** %s\" 2>&1 && false", LOCF(loc_),
+                     EchoEscape(msg).c_str()));
+    return;
+  }
+  Error("*** " + msg);
 }
 
 void Evaluator::DumpStackStats() const {
