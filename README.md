@@ -2,6 +2,8 @@
 
 *See the original upstream [README](https://github.com/google/kati/blob/master/README.md) for information about `kati` in general!*
 
+*See the [manual](doc/MANUAL.md) for the command line options, and the differences from GNU make.*
+
 This fork has ported `ckati` to Win32, built with [w64devkit](https://github.com/skeeto/w64devkit) (on Win 10).
 (Further changes may follow.)
 
