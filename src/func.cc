@@ -863,9 +863,7 @@ void WarningFunc(const std::vector<Value*>& args, Evaluator* ev, std::string*) {
 void ErrorFunc(const std::vector<Value*>& args, Evaluator* ev, std::string*) {
   const std::string&& a = args[0]->Eval(ev);
   if (ev->avoid_io()) {
-    ev->add_delayed_output_command(
-        StringPrintf("echo -e \"%s:%d: *** %s.\" 2>&1 && false",
-                     LOCF(ev->loc()), EchoEscape(a).c_str()));
+    ev->RecipeError(ev->loc(), a + ".");
     return;
   }
   ev->Error(StringPrintf("*** %s.", a.c_str()));

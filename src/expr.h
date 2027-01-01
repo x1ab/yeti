@@ -61,6 +61,9 @@ class Value : public Evaluable {
   // Only safe after IsLiteral() returns true.
   virtual std::string_view GetLiteralValueUnsafe() const { return ""; }
 
+  // Prints a warning if this is a recipe line with a syntax error.
+  virtual void WarnSyntaxError() const {}
+
   static std::string DebugString(const Value*);
 
  protected:
@@ -85,6 +88,10 @@ Value* ParseExprImpl(Loc* loc,
 Value* ParseExpr(Loc* loc,
                  std::string_view s,
                  ParseExprOpt opt = ParseExprOpt::NORMAL);
+
+// Parses a recipe line. A syntax error in that is only fatal when the result is
+// evaluated.
+Value* ParseRecipe(Loc* loc, std::string_view s);
 
 std::string JoinValues(const std::vector<Value*>& vals, const char* sep);
 

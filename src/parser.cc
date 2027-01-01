@@ -107,14 +107,13 @@ class Parser {
   // Also returns the original text for $(value), which has no comment.
   Value* ParseRhs(Loc* loc,
                   std::string_view s,
-                  ParseExprOpt opt,
                   std::string_view* orig) {
     size_t unused;
     size_t comment = s.size();
-    Value* v = ParseExprImpl(loc, s, NULL, opt, &unused, false, &comment);
+    Value* v = ParseExprImpl(loc, s, NULL, ParseExprOpt::NORMAL, &unused, false,
+                             &comment);
     *orig = s.substr(0, comment);
-    if (opt == ParseExprOpt::NORMAL &&
-        orig->find("\\#") != std::string_view::npos) {
+    if (orig->find("\\#") != std::string_view::npos) {
       std::string buf;
       for (size_t i = 0; i < orig->size(); i++) {
         if ((*orig)[i] != '\\' || i + 1 == orig->size() ||
@@ -141,8 +140,7 @@ class Parser {
       CommandStmt* stmt = new CommandStmt();
       stmt->set_loc(loc_);
       Loc mutable_loc(loc_);
-      stmt->expr =
-          ParseExpr(&mutable_loc, line.substr(1), ParseExprOpt::COMMAND);
+      stmt->expr = ParseRecipe(&mutable_loc, line.substr(1));
       stmt->orig = line;
       out_stmts_->push_back(stmt);
       return;
@@ -232,12 +230,13 @@ class Parser {
           rule_stmt->sep = RuleStmt::SEP_EQ;
         }
       }
-      ParseExprOpt opt = rule_stmt->sep == RuleStmt::SEP_SEMICOLON
-                             ? ParseExprOpt::COMMAND
-                             : ParseExprOpt::NORMAL;
-      rule_stmt->rhs =
-          ParseRhs(&mutable_loc, TrimLeftSpace(line.substr(found + 1)), opt,
-                   &rule_stmt->orig_rhs);
+      std::string_view rhs = TrimLeftSpace(line.substr(found + 1));
+      if (rule_stmt->sep == RuleStmt::SEP_SEMICOLON) {
+        rule_stmt->rhs = ParseRecipe(&mutable_loc, rhs);
+        rule_stmt->orig_rhs = rhs;
+      } else {
+        rule_stmt->rhs = ParseRhs(&mutable_loc, rhs, &rule_stmt->orig_rhs);
+      }
     } else {
       rule_stmt->lhs = ParseExpr(&mutable_loc, line);
       rule_stmt->sep = RuleStmt::SEP_NULL;
@@ -305,8 +304,7 @@ class Parser {
     Loc mutable_loc(loc_);
     stmt->set_loc(loc_);
     stmt->lhs = ParseExpr(&mutable_loc, lhs);
-    stmt->rhs =
-        ParseRhs(&mutable_loc, rhs, ParseExprOpt::NORMAL, &stmt->orig_rhs);
+    stmt->rhs = ParseRhs(&mutable_loc, rhs, &stmt->orig_rhs);
     stmt->op = op;
     stmt->directive = current_directive_;
     stmt->is_final = is_final;
