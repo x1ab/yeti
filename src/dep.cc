@@ -538,7 +538,8 @@ class DepBuilder {
   // explicit rules), then also those whose missing prerequisites can be made by
   // further implicit rules (i.e. chaining). The search itself has no effect on
   // the dependency graph: the rules selected for the chained prerequisites are
-  // recorded in chained_rules_, to be used when BuildPlan() gets to them.
+  // recorded in chained_rules_, to be used when BuildPlan() gets to them. Those
+  // recorded for a candidate rule that fails later are dropped.
 
   struct ImplicitRuleMatch {
     std::shared_ptr<Rule> suffix_rule;
@@ -564,7 +565,9 @@ class DepBuilder {
     if (phony_.exists(output))
       return false;
     unchainable_.clear();
-    return TryImplicitRules(output, true, match);
+    bool ok = TryImplicitRules(output, true, match);
+    tentative_.clear();  // What's left there is in use now.
+    return ok;
   }
 
   // Whether a missing prerequisite can be made by implicit rules.
@@ -573,13 +576,22 @@ class DepBuilder {
       return true;
     if (unchainable_.find(target) != unchainable_.end())
       return false;
+    size_t outer_blocker = blocker_;
+    blocker_ = chain_.size();
     ImplicitRuleMatch match;
-    if (!TryImplicitRules(target, false, &match) &&
-        !TryImplicitRules(target, true, &match)) {
-      unchainable_.insert(target);
+    bool ok = TryImplicitRules(target, false, &match) ||
+              TryImplicitRules(target, true, &match);
+    // If it was blocked by something before TARGET in the chain, then it may
+    // still be possible to make it in another chain.
+    bool is_final = blocker_ >= chain_.size();
+    blocker_ = std::min(blocker_, outer_blocker);
+    if (!ok) {
+      if (is_final)
+        unchainable_.insert(target);
       return false;
     }
     chained_rules_.emplace(target, match);
+    tentative_.push_back(target);
     // This may have been what the failed ones were missing.
     unchainable_.clear();
     return true;
@@ -592,6 +604,7 @@ class DepBuilder {
     implicit_rules_->Get(output.str(), &irules);
     const std::vector<std::shared_ptr<Rule>>* srules = LookupSuffixRules(output);
 
+    bool is_chained = !chain_.empty();
     bool has_specific_rule = chaining && (srules || HasSpecificRule(irules));
     for (auto iter = irules.rbegin(); iter != irules.rend(); ++iter) {
       for (Symbol output_pattern : (*iter)->output_patterns) {
@@ -619,6 +632,8 @@ class DepBuilder {
       return false;
     for (const std::shared_ptr<Rule>& irule : *srules) {
       CHECK(irule->inputs.size() == 1);
+      if ((chaining || is_chained) && irule->cmds.empty())
+        continue;  // As in IsUsableInChain().
       if (AreInputsAvailable(output, irule.get(),
                              {ReplaceSuffix(output, irule->inputs[0])},
                              chaining)) {
@@ -633,17 +648,15 @@ class DepBuilder {
                           const Rule* rule,
                           const std::vector<Symbol>& inputs,
                           bool chaining) {
-    if (chaining) {
-      // A rule can only be used once in a chain.
-      for (const ChainLink& link : chain_) {
-        if (link.rule == rule)
-          return false;
-      }
+    // A rule can only be used once in a chain.
+    if (IsBlocked([&](const ChainLink& link) { return link.rule == rule; }))
+      return false;
+    if (chaining)
       chain_.push_back({output, rule});
-    }
+    size_t num_tentative = tentative_.size();
     bool ok = true;
     for (Symbol input : inputs) {
-      if (IsInChain(input) ||
+      if (IsBlocked([&](const ChainLink& l) { return l.target == input; }) ||
           !(Exists(input) || (chaining && CanChain(input)))) {
         ok = false;
         break;
@@ -651,15 +664,22 @@ class DepBuilder {
     }
     if (chaining)
       chain_.pop_back();
+    if (!ok) {
+      for (; tentative_.size() > num_tentative; tentative_.pop_back())
+        chained_rules_.erase(tentative_.back());
+    }
     return ok;
   }
 
-  bool IsInChain(Symbol target) const {
-    for (const ChainLink& link : chain_) {
-      if (link.target == target)
-        return true;
-    }
-    return false;
+  // Whether a link of the chain matches COND. Also keeps track of the first one
+  // that did, in blocker_.
+  template <typename Cond>
+  bool IsBlocked(Cond cond) {
+    auto found = std::find_if(chain_.begin(), chain_.end(), cond);
+    if (found == chain_.end())
+      return false;
+    blocker_ = std::min<size_t>(blocker_, found - chain_.begin());
+    return true;
   }
 
   // Extra restrictions for pattern rules when chaining (as in GNU make). Those
@@ -1035,8 +1055,12 @@ class DepBuilder {
   std::vector<ChainLink> chain_;
   // Missing files that can be made by implicit rules, and how.
   std::unordered_map<Symbol, ImplicitRuleMatch> chained_rules_;
+  // Those of them that depend on the rules being tried, in the order of adding.
+  std::vector<Symbol> tentative_;
   // Missing files already found not to be (reset for each searched target).
   std::unordered_set<Symbol> unchainable_;
+  // The first link of the chain that ruled out something in the current search.
+  size_t blocker_ = 0;
 
   Symbol first_rule_;
   std::unordered_map<Symbol, DepNode*> done_;

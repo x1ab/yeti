@@ -25,9 +25,18 @@ g.exe: g.extra
 # With an order-only prerequisite:
 test8: h.exe
 
+# A rule that was in use in a failed chain can still be used in another:
+test9: i.try
+
+# What was found for a failed candidate doesn't affect later targets:
+test10: j.cand j.alt
+
+# A suffix rule without a recipe can't make intermediate files:
+test11: k.sfx
+
 KEEP: d/a.o b.o b.c c.mid2 f.mid2 g.o h.o
 
-d/a.cpp g.cpp h.cpp b.y c.mid1 f.src2 e.src:
+d/a.cpp g.cpp h.cpp b.y c.mid1 f.src2 e.src.zip.unzip x.grow.grow.grow aai.src3 j.src4 k.el:
 	mkdir -p $(dir $@)
 	echo $@ > $@
 g.extra:
@@ -68,3 +77,26 @@ stamp:
 	cp $< $@
 %: %.unzip
 	cp $< $@
+
+%.try: a%.step
+	echo try1 $@ from $<
+%.try: %.step
+	echo try2 $@ from $<
+%.step: a%.step
+	echo step $@ from $<
+aa%.step: aa%.src3
+	echo first step $@ from $<
+
+$(shell touch j.cand)
+%.cand: %.alt %.missing
+	echo FAIL
+%.alt: %.mid4
+	echo FAIL
+%.mid4: %.src4
+	echo FAIL
+%.alt: %.cand
+	echo alt $@ from $<
+
+%.sfx: %.elc
+	echo FAIL
+.el.elc:
