@@ -485,15 +485,14 @@ void Evaluator::EvalRuleSpecificAssign(const std::vector<Symbol>& targets,
     if (rhs_string.empty()) {
       rhs = stmt->rhs ? stmt->rhs : Value::NewLiteral("");
       orig_rhs = stmt->orig_rhs;
-    } else if (stmt->rhs) {
-      rhs = Value::NewExpr(loc_, Value::NewLiteral(rhs_string),
-                           Value::NewLiteral(" ; "), stmt->rhs);
     } else {
-      rhs = Value::NewLiteral(rhs_string);
-    }
-    if (!rhs_string.empty()) {
       // The value comes from an expanded variable, so there's no original text.
+      Loc mutable_loc(loc_);
       orig_rhs = rhs_string;
+      rhs = ParseExpr(&mutable_loc, rhs_string, ParseExprOpt::DEFINE);
+      if (stmt->rhs) {
+        rhs = Value::NewExpr(loc_, rhs, Value::NewLiteral(" ; "), stmt->rhs);
+      }
     }
 
     if (is_pattern && (op == AssignOp::COLON_EQ || op == AssignOp::SHELL_EQ)) {
