@@ -97,7 +97,12 @@ class Pattern {
  public:
   explicit Pattern(std::string_view pat);
 
+  // The stem can be empty, but the prefix and the suffix can't overlap.
   bool Match(std::string_view str) const;
+
+  // Like in GNU make, `lib%.a' doesn't match the target `lib.a' in an implicit
+  // rule or in a pattern-specific variable, only in a static pattern rule.
+  bool MatchTarget(std::string_view str) const;
 
   std::string_view Stem(std::string_view str) const;
 

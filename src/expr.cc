@@ -65,6 +65,29 @@ class Literal : public Value {
   std::string_view s_;
 };
 
+// A recipe line that can't be parsed.
+class SyntaxError : public Value {
+ public:
+  SyntaxError(const Loc& loc, std::string_view msg) : Value(loc), msg_(msg) {}
+
+  virtual bool IsFunc(Evaluator*) const override { return false; }
+
+  virtual void Eval(Evaluator* ev, std::string*) const override {
+    ev->RecipeError(Location(), msg_);
+  }
+
+  virtual void WarnSyntaxError() const override {
+    WARN_LOC(Location(), "warning: %s", msg_.c_str());
+  }
+
+  virtual std::string DebugString_() const override {
+    return StringPrintf("SyntaxError(%s)", msg_.c_str());
+  }
+
+ private:
+  std::string msg_;
+};
+
 class ValueList : public Value {
  public:
   ValueList(const Loc& loc) : Value(loc) {}
@@ -326,6 +349,18 @@ Value* Value::NewLiteral(std::string_view s) {
   return new Literal(s);
 }
 
+// These are only used while parsing a recipe line, for the first error in it.
+static bool g_parsing_recipe;
+static SyntaxError* g_recipe_error;
+
+static void ReportSyntaxError(const Loc& loc, const std::string& msg) {
+  if (!g_parsing_recipe) {
+    ERROR_LOC(loc, "*** %s", msg.c_str());
+  } else if (!g_recipe_error) {
+    g_recipe_error = new SyntaxError(loc, msg);
+  }
+}
+
 bool ShouldHandleComments(ParseExprOpt opt) {
   return opt != ParseExprOpt::DEFINE && opt != ParseExprOpt::COMMAND;
 }
@@ -378,10 +413,12 @@ void ParseFunc(Loc* loc,
     f->AddArg(v);
     i += n;
     if (i == s.size()) {
-      ERROR_LOC(start_loc,
-                "*** unterminated call to function '%s': "
-                "missing '%c'.",
-                f->name(), terms[0]);
+      ReportSyntaxError(
+          start_loc, StringPrintf("unterminated call to function '%s': "
+                                  "missing '%c'.",
+                                  f->name(), terms[0]));
+      *index_out = i;
+      return;
     }
     nargs++;
     if (s[i] == terms[0]) {
@@ -394,9 +431,10 @@ void ParseFunc(Loc* loc,
   }
 
   if (nargs <= f->min_arity()) {
-    ERROR_LOC(start_loc,
-              "*** insufficient number of arguments (%d) to function `%s'.",
-              nargs - 1, f->name());
+    ReportSyntaxError(
+        start_loc,
+        StringPrintf("insufficient number of arguments (%d) to function `%s'.",
+                     nargs - 1, f->name()));
   }
 
   *index_out = i;
@@ -480,12 +518,16 @@ Value* ParseDollar(Loc* loc, std::string_view s, size_t* index_out) {
             start_loc, Value::NewExpr(start_loc, vname, new Literal(":"), pat));
       }
 
-      terms[1] = '\0';
-      Value* subst =
-          ParseExprImpl(loc, s.substr(i + 1), terms, ParseExprOpt::NORMAL, &n);
-      i += 1 + n;
-      *index_out = i + 1;
-      return new VarSubst(start_loc, vname, pat, subst);
+      if (i < s.size()) {
+        terms[1] = '\0';
+        Value* subst = ParseExprImpl(loc, s.substr(i + 1), terms,
+                                     ParseExprOpt::NORMAL, &n);
+        i += 1 + n;
+        if (i < s.size()) {
+          *index_out = i + 1;
+          return new VarSubst(start_loc, vname, pat, subst);
+        }
+      }
     }
 
     // GNU make accepts expressions like $((). See unmatched_paren*.mk
@@ -497,7 +539,9 @@ Value* ParseDollar(Loc* loc, std::string_view s, size_t* index_out) {
       *index_out = s.size();
       return new SymRef(start_loc, Intern(s.substr(2, found - 2)));
     }
-    ERROR_LOC(start_loc, "*** unterminated variable reference.");
+    ReportSyntaxError(start_loc, "unterminated variable reference.");
+    *index_out = s.size();
+    return new Literal("");
   }
 }
 
@@ -542,6 +586,8 @@ Value* ParseExprImpl(Loc* loc,
 
     if (c == '$') {
       if (i + 1 >= s.size()) {
+        // Like in GNU make, a single one at the end is literal.
+        i++;
         break;
       }
 
@@ -647,6 +693,14 @@ Value* ParseExprImpl(Loc* loc,
 Value* ParseExpr(Loc* loc, std::string_view s, ParseExprOpt opt) {
   size_t n;
   return ParseExprImpl(loc, s, NULL, opt, &n);
+}
+
+Value* ParseRecipe(Loc* loc, std::string_view s) {
+  g_parsing_recipe = true;
+  g_recipe_error = NULL;
+  Value* v = ParseExpr(loc, s, ParseExprOpt::COMMAND);
+  g_parsing_recipe = false;
+  return g_recipe_error ? g_recipe_error : v;
 }
 
 std::string JoinValues(const std::vector<Value*>& vals, const char* sep) {

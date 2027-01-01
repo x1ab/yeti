@@ -22,7 +22,6 @@
 
 #include <algorithm>
 #include <functional>
-#include <stack>
 #include <utility>
 
 #include "log.h"
@@ -155,8 +154,13 @@ bool Pattern::Match(std::string_view str) const {
   return MatchImpl(str);
 }
 
+bool Pattern::MatchTarget(std::string_view str) const {
+  return str.size() >= pat_.size() && Match(str);
+}
+
 bool Pattern::MatchImpl(std::string_view str) const {
-  return (HasPrefix(str, pat_.substr(0, percent_index_)) &&
+  return (str.size() + 1 >= pat_.size() &&
+          HasPrefix(str, pat_.substr(0, percent_index_)) &&
           HasSuffix(str, pat_.substr(percent_index_ + 1)));
 }
 
@@ -355,31 +359,29 @@ void AbsPath(std::string_view s, std::string* o) {
   NormalizePath(o);
 }
 
+// Only skips the variable references. Other parentheses are ordinary characters,
+// like in GNU make.
 template <typename Cond>
 size_t FindOutsideParenImpl(std::string_view s, Cond cond) {
   bool prev_backslash = false;
-  std::stack<char> paren_stack;
   for (size_t i = 0; i < s.size(); i++) {
-    char c = s[i];
-    if (cond(c) && paren_stack.empty() && !prev_backslash) {
+    const char c = s[i];
+    // A backslash can't quote a space.
+    if (cond(c) && (!prev_backslash || c == ' ' || c == '\t'))
       return i;
-    }
-    switch (c) {
-      case '(':
-        paren_stack.push(')');
-        break;
-      case '{':
-        paren_stack.push('}');
-        break;
-
-      case ')':
-      case '}':
-        if (!paren_stack.empty() && c == paren_stack.top()) {
-          paren_stack.pop();
-        }
-        break;
-    }
     prev_backslash = c == '\\' && !prev_backslash;
+    if (c != '$' || i + 1 == s.size())
+      continue;
+    const char open = s[++i];
+    if (open != '(' && open != '{')
+      continue;
+    const char close = open == '(' ? ')' : '}';
+    for (int depth = 1; depth > 0 && ++i < s.size();) {
+      if (s[i] == open)
+        depth++;
+      else if (s[i] == close)
+        depth--;
+    }
   }
   return std::string::npos;
 }

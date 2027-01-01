@@ -246,12 +246,19 @@ yet are tracked as issues, labeled
 - **Included makefiles** are not (re)built; they must already exist (except with `-include`).
 - **Unsupported special targets**, like `.ONESHELL` or `.SECONDEXPANSION`, are ignored with a warning.
   `.SHELLFLAGS` is also ignored, but silently.
+- **`V != command`** removes every newline from the end of the output, like `$(shell)`. GNU make only removes the
+  last one, and changes the others to spaces.
+- **Literal spaces in variable names** are always an error. GNU make takes
+  `target: a b = x` as a list of prerequisites.
 - **`.WAIT`** is ignored with a warning in make mode, and is an error in Ninja mode.
+- **Syntax errors in recipes**, like `$(x`, give a warning when the makefile is read. Like in GNU make, they are
+  only errors if the recipe has to run.
 
 In Ninja mode:
 
 - **`$(shell)` in a recipe** is not run by Yeti, but becomes a `$(...)` of the shell in the generated command.
   So, its result can't be passed to other functions, as in `$(if $(shell ...),...)`: that's an error.
-- **`$(file)` in a recipe** is an error.
+- **`$(file)`** and **`$(eval V != ...)`** in a recipe are errors.
 - **`$(info)`, `$(warning)` and `$(error)` in a recipe** only print when Ninja runs it.
+- **Syntax errors in recipes** are also only errors when Ninja runs it.
 - **`$(MAKE)`** is `make -jN`, i.e. recursive makefiles are run by GNU make, not Yeti. Set `MAKE` to change that.

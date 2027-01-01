@@ -34,9 +34,12 @@ test10: j.cand j.alt
 # A suffix rule without a recipe can't make intermediate files:
 test11: k.sfx
 
+# A rule that would need an empty stem doesn't count as more specific than `%':
+test12: l
+
 KEEP: d/a.o b.o b.c c.mid2 f.mid2 g.o h.o
 
-d/a.cpp g.cpp h.cpp b.y c.mid1 f.src2 e.src.zip.unzip x.grow.grow.grow aai.src3 j.src4 k.el:
+d/a.cpp g.cpp h.cpp b.y c.mid1 f.src2 e.src.zip.unzip x.grow.grow.grow aai.src3 j.src4 k.el l.any1:
 	mkdir -p $(dir $@)
 	echo $@ > $@
 g.extra:
@@ -100,3 +103,10 @@ $(shell touch j.cand)
 %.sfx: %.elc
 	echo FAIL
 .el.elc:
+
+l%: l%.nope
+	echo FAIL
+%: %.any2
+	echo any $@ from $<
+%.any2: %.any1
+	echo any2 $@ from $<

@@ -622,6 +622,9 @@ bool ShouldStoreCommandResult(std::string_view cmd) {
 
 void ShellFunc(const std::vector<Value*>& args, Evaluator* ev, std::string* s) {
   std::string cmd = args[0]->Eval(ev);
+  // There's nothing to run, so .SHELLSTATUS doesn't change either.
+  if (TrimSpace(cmd).empty())
+    return;
   if (ev->avoid_io() && !HasNoIoInShellScript(cmd)) {
     if (ev->eval_depth() > 1) {
       ERROR_LOC(ev->loc(),
@@ -863,9 +866,7 @@ void WarningFunc(const std::vector<Value*>& args, Evaluator* ev, std::string*) {
 void ErrorFunc(const std::vector<Value*>& args, Evaluator* ev, std::string*) {
   const std::string&& a = args[0]->Eval(ev);
   if (ev->avoid_io()) {
-    ev->add_delayed_output_command(
-        StringPrintf("echo -e \"%s:%d: *** %s.\" 2>&1 && false",
-                     LOCF(ev->loc()), EchoEscape(a).c_str()));
+    ev->RecipeError(ev->loc(), a + ".");
     return;
   }
   ev->Error(StringPrintf("*** %s.", a.c_str()));
@@ -1231,6 +1232,10 @@ static const std::unordered_map<std::string_view, FuncInfo> g_func_info_map = {
 };
 
 }  // namespace
+
+void EvalShell(Value* cmd, Evaluator* ev, std::string* s) {
+  ShellFunc({cmd}, ev, s);
+}
 
 const FuncInfo* GetFuncInfo(std::string_view name) {
   auto found = g_func_info_map.find(name);

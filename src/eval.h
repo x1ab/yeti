@@ -117,6 +117,23 @@ class IncludeGraph {
   std::vector<const Frame*> include_stack_;
 };
 
+// A target- or pattern-specific assignment.
+struct TargetAssign {
+  Loc loc;
+  Symbol target;
+  Symbol name;
+  Value* rhs;
+  std::string_view orig_rhs;
+  AssignOp op;
+  bool is_override;
+  bool is_export;
+  bool is_private;
+  bool is_final;
+  // The value of the same variable from the command line, if any, as that can
+  // win over this one.
+  const Var* command_line = nullptr;
+};
+
 class Evaluator {
   friend ScopedFrame;
   friend class ScopedLocalVar;
@@ -135,6 +152,7 @@ class Evaluator {
   void EvalIf(const IfStmt* stmt);
   void EvalInclude(const IncludeStmt* stmt);
   void EvalExport(const ExportStmt* stmt);
+  void Export(std::string_view names, bool is_export);
 
   Var* LookupVarForEval(Symbol name);
   Var* LookupVar(Symbol name);
@@ -154,9 +172,19 @@ class Evaluator {
   const std::unordered_map<Symbol, Vars*>& rule_vars() const {
     return rule_vars_;
   }
+  // The pattern-specific assignments, in the original order.
+  const std::vector<TargetAssign>& pattern_assigns() const {
+    return pattern_assigns_;
+  }
+  // Adds a target- or pattern-specific assignment to the variables of a target.
+  void AssignTargetVar(const TargetAssign& assign, Vars* vars);
   const std::unordered_map<Symbol, bool>& exports() const { return exports_; }
+  // Whether the value of an exported global variable must be expanded for each
+  // recipe, as it can depend on the target. Even that can have side effects, so
+  // it must not be expanded elsewhere.
+  bool IsExportExpanded(Symbol name) const;
   // The variables exported to the recipe of the current target, except for the
-  // global ones.
+  // global ones that aren't expanded.
   std::vector<std::pair<Symbol, std::string>> EvalTargetExports();
 
   // Adds an expression to be expanded by the shell when the recipe runs. In the
@@ -170,6 +198,8 @@ class Evaluator {
 
   void PrintIncludeStack();
   void Error(const std::string& msg);
+  // In Ninja mode, this makes the generated command fail instead.
+  void RecipeError(const Loc& loc, const std::string& msg);
 
   void in_bootstrap();
   void in_command_line();
@@ -259,10 +289,12 @@ class Evaluator {
 
   void EvalRuleSpecificAssign(const std::vector<Symbol>& targets,
                               const RuleStmt* stmt,
-                              const std::string_view& lhs_string,
-                              size_t separator_pos);
+                              std::string_view var_name,
+                              AssignOp assign_op,
+                              std::string_view rhs_string);
 
   std::unordered_map<Symbol, Vars*> rule_vars_;
+  std::vector<TargetAssign> pattern_assigns_;
   std::vector<const Rule*> rules_;
   std::unordered_map<Symbol, bool> exports_;
   std::set<Symbol> symbols_for_eval_;
