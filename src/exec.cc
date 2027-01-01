@@ -16,6 +16,7 @@
 
 #include "exec.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 //!!Sz: Replacing WEXITSTATUS of <sys/wait.h>...
@@ -31,7 +32,6 @@
 #endif
 
 #include <cstdint>
-#include <limits>
 #include <string_view>
 #include <unordered_map>
 #include <utility>
@@ -52,8 +52,7 @@ namespace {
 
 const double kNotExist = -2.0;
 const double kProcessing = -1.0;
-// Newer than any file, so everything that depends on it gets remade.
-const double kAlwaysNew = std::numeric_limits<double>::infinity();
+const double kAlwaysNew = HUGE_VAL;  // Newer than any file, so everything that depends on it gets remade.
 
 class Executor {
  public:
