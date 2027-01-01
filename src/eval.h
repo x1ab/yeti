@@ -135,6 +135,7 @@ class Evaluator {
   void EvalIf(const IfStmt* stmt);
   void EvalInclude(const IncludeStmt* stmt);
   void EvalExport(const ExportStmt* stmt);
+  void Export(std::string_view names, bool is_export);
 
   Var* LookupVarForEval(Symbol name);
   Var* LookupVar(Symbol name);
@@ -263,8 +264,9 @@ class Evaluator {
 
   void EvalRuleSpecificAssign(const std::vector<Symbol>& targets,
                               const RuleStmt* stmt,
-                              const std::string_view& lhs_string,
-                              size_t separator_pos);
+                              std::string_view var_name,
+                              AssignOp assign_op,
+                              std::string_view rhs_string);
 
   std::unordered_map<Symbol, Vars*> rule_vars_;
   std::vector<Symbol> rule_var_patterns_;

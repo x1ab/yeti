@@ -80,7 +80,8 @@ Value* ParseExprImpl(Loc* loc,
                      const char* terms,
                      ParseExprOpt opt,
                      size_t* index_out,
-                     bool trim_right_space = false);
+                     bool trim_right_space = false,
+                     size_t* comment_out = nullptr);
 Value* ParseExpr(Loc* loc,
                  std::string_view s,
                  ParseExprOpt opt = ParseExprOpt::NORMAL);
