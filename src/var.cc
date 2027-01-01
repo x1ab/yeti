@@ -55,13 +55,15 @@ Var::Var(VarOrigin origin, Frame* definition, Loc loc)
       readonly_(false),
       deprecated_(false),
       obsolete_(false),
-      self_referential_(false) {}
+      self_referential_(false),
+      export_(false),
+      private_(false) {}
 
 Var::~Var() {
   diagnostic_messages_.erase(this);
 }
 
-void Var::AppendVar(Evaluator*, Value*) {
+void Var::AppendVar(Evaluator*, Value*, std::string_view) {
   CHECK(false);
 }
 
@@ -139,6 +141,11 @@ Var* Var::Undefined() {
   return undefined_var;
 }
 
+Var* Var::Copy() const {
+  CHECK(false);
+  return NULL;
+}
+
 SimpleVar::SimpleVar(VarOrigin origin, Frame* definition, Loc loc)
     : Var(origin, definition, loc) {}
 
@@ -157,6 +164,10 @@ SimpleVar::SimpleVar(VarOrigin origin,
   v->Eval(ev, &v_);
 }
 
+Var* SimpleVar::Copy() const {
+  return new SimpleVar(v_, Origin(), Definition(), Location());
+}
+
 bool SimpleVar::IsFunc(Evaluator*) const {
   return false;
 }
@@ -166,7 +177,7 @@ void SimpleVar::Eval(Evaluator* ev, std::string* s) const {
   *s += v_;
 }
 
-void SimpleVar::AppendVar(Evaluator* ev, Value* v) {
+void SimpleVar::AppendVar(Evaluator* ev, Value* v, std::string_view) {
   std::string buf;
   v->Eval(ev, &buf);
   v_.push_back(' ');
@@ -189,6 +200,12 @@ RecursiveVar::RecursiveVar(Value* v,
                            std::string_view orig)
     : Var(origin, definition, loc), v_(v), orig_(orig) {}
 
+Var* RecursiveVar::Copy() const {
+  // |orig_| can be owned by this.
+  return new RecursiveVar(v_, Origin(), Definition(), Location(),
+                          Intern(orig_).str());
+}
+
 bool RecursiveVar::IsFunc(Evaluator* ev) const {
   return v_->IsFunc(ev);
 }
@@ -198,8 +215,13 @@ void RecursiveVar::Eval(Evaluator* ev, std::string* s) const {
   v_->Eval(ev, s);
 }
 
-void RecursiveVar::AppendVar(Evaluator* ev, Value* v) {
+void RecursiveVar::AppendVar(Evaluator* ev, Value* v, std::string_view orig) {
   ev->CheckStack();
+  if (appended_.empty())
+    appended_ = orig_;
+  appended_ += ' ';
+  appended_ += orig;
+  orig_ = appended_;
   v_ = Value::NewExpr(v->Location(), v_, Value::NewLiteral(" "), v);
   definition_ = ev->CurrentFrame();
 }
@@ -223,6 +245,26 @@ std::string_view RecursiveVar::String() const {
 
 std::string RecursiveVar::DebugString() const {
   return Value::DebugString(v_);
+}
+
+TargetAppendVar::TargetAppendVar(Symbol name,
+                                 Value* v,
+                                 VarOrigin origin,
+                                 Frame* definition,
+                                 Loc loc,
+                                 std::string_view orig)
+    : RecursiveVar(v, origin, definition, loc, orig), name_(name) {}
+
+void TargetAppendVar::Eval(Evaluator* ev, std::string* s) const {
+  ev->CheckStack();
+  Var* global = name_.PeekGlobalVar();
+  if (global->IsDefined()) {
+    const size_t orig_size = s->size();
+    global->Eval(ev, s);
+    if (s->size() > orig_size)
+      *s += ' ';
+  }
+  v_->Eval(ev, s);
 }
 
 UndefinedVar::UndefinedVar() {}
@@ -374,8 +416,9 @@ void Vars::Assign(Symbol name, Var* v, bool* readonly) {
       *readonly = true;
       return;
     }
-    if (orig->Origin() == VarOrigin::OVERRIDE ||
-        orig->Origin() == VarOrigin::ENVIRONMENT_OVERRIDE) {
+    if (v->Origin() != VarOrigin::OVERRIDE &&
+        (orig->Origin() == VarOrigin::OVERRIDE ||
+         orig->Origin() == VarOrigin::ENVIRONMENT_OVERRIDE)) {
       return;
     }
     if (orig->Origin() == VarOrigin::AUTOMATIC) {
@@ -405,4 +448,11 @@ ScopedVar::~ScopedVar() {
   } else {
     vars_->erase(name_);
   }
+}
+
+ScopedLocalVar::ScopedLocalVar(Evaluator* ev, Symbol name, Var* var)
+    : global_(name, var) {
+  Vars* scope = ev->current_scope_;
+  if (scope && scope->find(name) != scope->end())
+    target_ = std::make_unique<ScopedVar>(scope, name, var);
 }

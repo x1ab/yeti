@@ -51,11 +51,13 @@ class Var : public Evaluable {
   virtual const char* Flavor() const = 0;
 
   VarOrigin Origin() const { return origin_; }
+  void SetOrigin(VarOrigin origin) { origin_ = origin; }
   Frame* Definition() const { return definition_; }
 
   virtual bool IsDefined() const { return true; }
 
-  virtual void AppendVar(Evaluator* ev, Value* v);
+  // |orig| is the original text of |v|.
+  virtual void AppendVar(Evaluator* ev, Value* v, std::string_view orig);
 
   virtual std::string_view String() const = 0;
 
@@ -72,6 +74,13 @@ class Var : public Evaluable {
 
   bool SelfReferential() const { return self_referential_; }
   void SetSelfReferential() { self_referential_ = true; }
+
+  // Modifiers of target-specific variables: exported to the recipe, and not
+  // inherited by the prerequisites.
+  bool Export() const { return export_; }
+  void SetExport(bool val) { export_ = val; }
+  bool Private() const { return private_; }
+  void SetPrivate(bool val) { private_ = val; }
 
   const std::vector<std::string>& VisibilityPrefix() const {
     return visibility_prefix_;
@@ -90,6 +99,9 @@ class Var : public Evaluable {
 
   static Var* Undefined();
 
+  // A copy for another scope, which can be changed independently.
+  virtual Var* Copy() const;
+
  protected:
   Var();
   Var(VarOrigin origin, Frame* definition, Loc loc);
@@ -97,13 +109,15 @@ class Var : public Evaluable {
   Frame* definition_;
 
  private:
-  const VarOrigin origin_;
+  VarOrigin origin_;
 
   AssignOp assign_op_;
   bool readonly_ : 1;
   bool deprecated_ : 1;
   bool obsolete_ : 1;
   bool self_referential_ : 1;
+  bool export_ : 1;
+  bool private_ : 1;
 
   const char* diagnostic_message_text() const;
 
@@ -123,12 +137,15 @@ class SimpleVar : public Var {
             Value* v);
 
   virtual const char* Flavor() const override { return "simple"; }
+  virtual Var* Copy() const override;
 
   virtual bool IsFunc(Evaluator* ev) const override;
 
   virtual void Eval(Evaluator* ev, std::string* s) const override;
 
-  virtual void AppendVar(Evaluator* ev, Value* v) override;
+  virtual void AppendVar(Evaluator* ev,
+                         Value* v,
+                         std::string_view orig) override;
 
   virtual std::string_view String() const override;
 
@@ -146,12 +163,15 @@ class RecursiveVar : public Var {
                std::string_view orig);
 
   virtual const char* Flavor() const override { return "recursive"; }
+  virtual Var* Copy() const override;
 
   virtual bool IsFunc(Evaluator* ev) const override;
 
   virtual void Eval(Evaluator* ev, std::string* s) const override;
 
-  virtual void AppendVar(Evaluator* ev, Value* v) override;
+  virtual void AppendVar(Evaluator* ev,
+                         Value* v,
+                         std::string_view orig) override;
 
   virtual std::string_view String() const override;
 
@@ -161,6 +181,29 @@ class RecursiveVar : public Var {
 
   Value* v_;
   std::string_view orig_;
+
+ private:
+  // The storage of |orig_| after an append.
+  std::string appended_;
+};
+
+// A target-specific += without an earlier value for the same target, as seen
+// while reading the makefile. It only has the appended part, as the rest isn't
+// known until the dependency graph is built. Before that, only the global value
+// is visible, like in GNU make.
+class TargetAppendVar : public RecursiveVar {
+ public:
+  TargetAppendVar(Symbol name,
+                  Value* v,
+                  VarOrigin origin,
+                  Frame* definition,
+                  Loc loc,
+                  std::string_view orig);
+
+  virtual void Eval(Evaluator* ev, std::string* s) const override;
+
+ private:
+  Symbol name_;
 };
 
 class UndefinedVar : public Var {
@@ -253,6 +296,18 @@ class ScopedVar {
   Vars* vars_;
   Var* orig_;
   Symbol name_;
+};
+
+// A loop variable or a function argument. It hides both the global variable and
+// that of the current target with the same name.
+class ScopedLocalVar {
+ public:
+  // Does not take ownership of |var|.
+  ScopedLocalVar(Evaluator* ev, Symbol name, Var* var);
+
+ private:
+  ScopedGlobalVar global_;
+  std::unique_ptr<ScopedVar> target_;
 };
 
 #endif  // VAR_H_

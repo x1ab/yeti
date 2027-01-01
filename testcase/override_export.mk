@@ -1,5 +1,4 @@
-# TODO: it overrides "export A" and exports(?) "override B"
-# ninja: can't export variable with space in name (by bash).
+# TODO(ninja|ninja-genall): the grep fails, and the output of the failed recipe is different
 
 override export A:=override_A
 export override B:=export_B
