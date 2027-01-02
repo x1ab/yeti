@@ -21,7 +21,7 @@ mk="$@"
 cat <<'EOF' > Makefile
 %.x: V = pattern
 
-all: a.x b.x c.o chain1.z better.w
+all: a.x b.x c.o chain1.z better.w use_linked stale.v
 
 a.x: .KATI_IMPLICIT_OUTPUTS = $@.side $(V)-$*.side
 a.x: .KATI_VALIDATIONS = $@.check
@@ -56,6 +56,25 @@ z.y: .KATI_IMPLICIT_OUTPUTS = z.side
 fallback:
 	touch $@
 
+# The recipe needs a chain of implicit rules.
+linked.exe: .KATI_IMPLICIT_OUTPUTS = $<.map
+use_linked: linked.exe linked.obj.map
+	touch $@
+%.exe: %.obj
+	touch $@ $<.map
+%.obj: %.src
+	touch $@
+
+# The rule for the intermediate file (stale.u) is also used only because of an
+# implicit output of a later target.
+stale.v: .KATI_IMPLICIT_OUTPUTS = stale.v.side
+%.v: %.u
+	touch $@ $@.side
+%.u: fallback
+	touch $@
+%.u: z.side
+	touch $@
+
 # Nothing can build it, so this has no effect.
 unknown: .KATI_VALIDATIONS = a.x.check
 
@@ -63,7 +82,7 @@ unknown: .KATI_VALIDATIONS = a.x.check
 	echo '$@ $(V)'
 a.x.check:
 	@true
-input c.c:
+input c.c linked.src:
 	touch $@
 EOF
 
@@ -84,6 +103,10 @@ if [ -e ninja.sh ]; then
   check 'chain1.z | chain1.side: rule[0-9]* chain2.side'
   check 'chain2.z | chain2.side: rule[0-9]* chain3.side'
   check 'chain3.y | chain3.side: rule[0-9]*'
+  check 'linked.exe | linked.obj.map: rule[0-9]* linked.obj'
+  check 'linked.obj: rule[0-9]* linked.src'
+  check 'stale.v | stale.v.side: rule[0-9]* stale.u'
+  check 'stale.u: rule[0-9]* z.side'
   check 'better.w | z.side.extra: rule[0-9]* z.side'
   ./ninja.sh -j1 -w dupbuild=err ${targets}
 fi
