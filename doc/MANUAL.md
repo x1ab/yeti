@@ -106,7 +106,7 @@ Each `--warn_...` option has a `--werror_...` pair, which makes it an error.
 
 | Option | |
 |---|---|
-| `--warn` | Warn about suspicious expressions: unknown functions, unmatched parentheses, variable names with spaces or parentheses, `$(eval)` in recipes. |
+| `--warn` | Warn about suspicious expressions: unknown functions, unmatched parentheses, variable names with spaces or parentheses, `$(eval)` in recipes. Also about ambiguous implicit rules, when only their order decides which one makes a target, e.g. `%.o: %.c` and `%.o: %.cpp`, if both `x.c` and `x.cpp` exist. |
 | `--color_warnings` | Print warnings and errors in color. |
 | `--warn_implicit_rules` | Pattern rules are used. |
 | `--warn_suffix_rules` | Suffix rules are used. Also add `--no_builtin_rules`, or it will complain about the built-in ones, too. |

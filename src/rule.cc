@@ -23,7 +23,11 @@
 #include "strutil.h"
 #include "symtab.h"
 
-Rule::Rule() : is_double_colon(false), is_suffix_rule(false), cmd_lineno(0) {}
+Rule::Rule()
+    : is_double_colon(false),
+      is_suffix_rule(false),
+      is_builtin(false),
+      cmd_lineno(0) {}
 
 void Rule::ParseInputs(const std::string_view& inputs_str) {
   bool is_order_only = false;
