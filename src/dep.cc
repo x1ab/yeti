@@ -104,10 +104,31 @@ void ApplyOutputPattern(const Rule& r,
   }
 }
 
+// One of the targets of an implicit rule.
+struct ImplicitRuleTarget {
+  const Rule* rule;
+  Symbol pattern;
+  size_t index;  // In the order of the definitions.
+};
+
+// Whether an implicit rule like |rule|, but defined later, is a replacement for
+// it, like in GNU make. (For that, it can only have that single target, but it
+// doesn't matter which prerequisites are order-only.)
+static bool IsReplacedBy(const Rule& rule, const Rule& later) {
+  if (rule.output_patterns.size() != 1)
+    return false;
+  auto all_inputs = [](const Rule& r) {
+    std::vector<Symbol> inputs(r.inputs);
+    inputs.insert(inputs.end(), r.order_only_inputs.begin(),
+                  r.order_only_inputs.end());
+    return inputs;
+  };
+  return all_inputs(rule) == all_inputs(later);
+}
+
 class RuleTrie {
   struct Entry {
-    Entry(const Rule* r, std::string_view s) : rule(r), suffix(s) {}
-    const Rule* rule;
+    ImplicitRuleTarget target;
     std::string_view suffix;
   };
 
@@ -118,9 +139,19 @@ class RuleTrie {
       delete p.second;
   }
 
-  void Add(std::string_view name, const Rule* rule) {
+  // Also removes what |target| replaces. A rule without a recipe does only that.
+  void Add(std::string_view name, const ImplicitRuleTarget& target) {
     if (name.empty() || name[0] == '%') {
-      rules_.push_back(Entry(rule, name));
+      rules_.erase(std::remove_if(rules_.begin(), rules_.end(),
+                                  [&](const Entry& ent) {
+                                    return ent.target.pattern ==
+                                               target.pattern &&
+                                           IsReplacedBy(*ent.target.rule,
+                                                        *target.rule);
+                                  }),
+                   rules_.end());
+      if (!target.rule->cmds.empty())
+        rules_.push_back({target, name});
       return;
     }
     const char c = name[0];
@@ -128,21 +159,22 @@ class RuleTrie {
     if (p.second) {
       p.first->second = new RuleTrie();
     }
-    p.first->second->Add(name.substr(1), rule);
+    p.first->second->Add(name.substr(1), target);
   }
 
-  void Get(std::string_view name, std::vector<const Rule*>* rules) const {
+  void Get(std::string_view name,
+           std::vector<ImplicitRuleTarget>* targets) const {
     for (const Entry& ent : rules_) {
       if ((ent.suffix.empty() && name.empty()) ||
           HasSuffix(name, ent.suffix.substr(1))) {
-        rules->push_back(ent.rule);
+        targets->push_back(ent.target);
       }
     }
     if (name.empty())
       return;
     auto found = children_.find(name[0]);
     if (found != children_.end()) {
-      found->second->Get(name.substr(1), rules);
+      found->second->Get(name.substr(1), targets);
     }
   }
 
@@ -682,7 +714,9 @@ class DepBuilder {
                    output_pattern.c_str());
         }
 
-        implicit_rules_->Add(output_pattern.str(), rule);
+        implicit_rules_->Add(
+            output_pattern.str(),
+            {rule, output_pattern, num_implicit_rule_targets_++});
       }
     }
   }
@@ -771,31 +805,30 @@ class DepBuilder {
   bool TryImplicitRules(Symbol output,
                         bool chaining,
                         ImplicitRuleMatch* match) {
-    std::vector<const Rule*> irules;
-    implicit_rules_->Get(output.str(), &irules);
+    std::vector<ImplicitRuleTarget> irules = LookupImplicitRules(output);
     const std::vector<std::shared_ptr<Rule>>* srules = LookupSuffixRules(output);
 
     bool is_chained = !chain_.empty();
-    bool has_specific_rule = chaining && (srules || HasSpecificRule(irules, output));
-    for (auto iter = irules.rbegin(); iter != irules.rend(); ++iter) {
-      for (Symbol output_pattern : (*iter)->output_patterns) {
-        Pattern pat(output_pattern.str());
-        if (!pat.MatchTarget(output.str()) ||
-            !IsUsableInChain(*iter, output_pattern, chaining,
-                             has_specific_rule)) {
-          continue;
-        }
-        std::vector<Symbol> inputs;
-        for (Symbol input : (*iter)->inputs) {
+    bool has_specific_rule =
+        chaining && (srules || (!irules.empty() &&
+                                irules.front().pattern.str() != "%"));
+    for (const ImplicitRuleTarget& irule : irules) {
+      const Rule* rule = irule.rule;
+      if (!IsUsableInChain(rule, irule.pattern, chaining, has_specific_rule))
+        continue;
+      Pattern pat(irule.pattern.str());
+      std::vector<Symbol> inputs;
+      for (const auto* patterns : {&rule->inputs, &rule->order_only_inputs}) {
+        for (Symbol input : *patterns) {
           std::string buf;
           pat.AppendSubst(output.str(), input.str(), &buf);
           inputs.push_back(Intern(buf));
         }
-        if (AreInputsAvailable(output, *iter, inputs, chaining)) {
-          match->pattern_rule = *iter;
-          match->output_pattern = output_pattern;
-          return true;
-        }
+      }
+      if (AreInputsAvailable(output, rule, inputs, chaining)) {
+        match->pattern_rule = rule;
+        match->output_pattern = irule.pattern;
+        return true;
       }
     }
 
@@ -804,7 +837,7 @@ class DepBuilder {
     for (const std::shared_ptr<Rule>& irule : *srules) {
       CHECK(irule->inputs.size() == 1);
       if ((chaining || is_chained) && irule->cmds.empty())
-        continue;  // As in IsUsableInChain().
+        continue;  // Can't make anything.
       if (AreInputsAvailable(output, irule.get(),
                              {ReplaceSuffix(output, irule->inputs[0])},
                              chaining)) {
@@ -862,9 +895,6 @@ class DepBuilder {
     bool is_chained = !chain_.empty();
     if (!chaining && !is_chained)
       return true;
-    // Can't make anything.
-    if (rule->cmds.empty())
-      return false;
     // The prerequisites of a terminal rule (`%::') must exist.
     if (rule->is_double_colon)
       return !chaining;
@@ -873,17 +903,25 @@ class DepBuilder {
     return output_pattern.str() != "%" || !(is_chained || has_specific_rule);
   }
 
-  // Whether any of the RULES matches the target with a pattern other than `%'.
-  static bool HasSpecificRule(const std::vector<const Rule*>& rules,
-                              Symbol target) {
-    for (const Rule* rule : rules) {
-      for (Symbol pattern : rule->output_patterns) {
-        if (pattern.str() != "%" &&
-            Pattern(pattern.str()).MatchTarget(target.str()))
-          return true;
-      }
-    }
-    return false;
+  // Finds the pattern rules matching the target, in the order of preference:
+  // those with the shortest stem (i.e. the longest pattern) first, then in the
+  // order of their definitions, like in GNU make.
+  std::vector<ImplicitRuleTarget> LookupImplicitRules(Symbol target) const {
+    std::vector<ImplicitRuleTarget> found;
+    implicit_rules_->Get(target.str(), &found);
+    found.erase(std::remove_if(found.begin(), found.end(),
+                               [&](const ImplicitRuleTarget& t) {
+                                 return !Pattern(t.pattern.str())
+                                             .MatchTarget(target.str());
+                               }),
+                found.end());
+    std::sort(found.begin(), found.end(),
+              [](const ImplicitRuleTarget& a, const ImplicitRuleTarget& b) {
+                size_t a_size = a.pattern.str().size();
+                size_t b_size = b.pattern.str().size();
+                return a_size != b_size ? a_size > b_size : a.index < b.index;
+              });
+    return found;
   }
 
   const std::vector<std::shared_ptr<Rule>>* LookupSuffixRules(Symbol output) {
@@ -1274,6 +1312,7 @@ class DepBuilder {
   std::unordered_map<Symbol, int> graph_outputs_;
 
   std::unique_ptr<RuleTrie> implicit_rules_;
+  size_t num_implicit_rule_targets_ = 0;
   typedef std::unordered_map<std::string_view,
                              std::vector<std::shared_ptr<Rule>>>
       SuffixRuleMap;
