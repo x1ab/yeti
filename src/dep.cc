@@ -20,6 +20,7 @@
 #include <iterator>
 #include <map>
 #include <memory>
+#include <set>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -816,16 +817,8 @@ class DepBuilder {
       const Rule* rule = irule.rule;
       if (!IsUsableInChain(rule, irule.pattern, chaining, has_specific_rule))
         continue;
-      Pattern pat(irule.pattern.str());
-      std::vector<Symbol> inputs;
-      for (const auto* patterns : {&rule->inputs, &rule->order_only_inputs}) {
-        for (Symbol input : *patterns) {
-          std::string buf;
-          pat.AppendSubst(output.str(), input.str(), &buf);
-          inputs.push_back(Intern(buf));
-        }
-      }
-      if (AreInputsAvailable(output, rule, inputs, chaining)) {
+      if (AreInputsAvailable(output, rule, GetAllInputs(irule, output),
+                             chaining)) {
         match->pattern_rule = rule;
         match->output_pattern = irule.pattern;
         return true;
@@ -901,6 +894,77 @@ class DepBuilder {
     // Other match-anything rules can't make intermediate files, or anything
     // that a more specific rule also matches.
     return output_pattern.str() != "%" || !(is_chained || has_specific_rule);
+  }
+
+  // Including the order-only ones.
+  static std::vector<Symbol> GetAllInputs(const ImplicitRuleTarget& irule,
+                                          Symbol output) {
+    Pattern pat(irule.pattern.str());
+    std::vector<Symbol> inputs;
+    for (const auto* patterns :
+         {&irule.rule->inputs, &irule.rule->order_only_inputs}) {
+      for (Symbol input : *patterns) {
+        if (irule.rule->is_suffix_rule) {
+          inputs.push_back(ReplaceSuffix(output, input));
+          continue;
+        }
+        std::string buf;
+        pat.AppendSubst(output.str(), input.str(), &buf);
+        inputs.push_back(Intern(buf));
+      }
+    }
+    return inputs;
+  }
+
+  // Warns if only the order of the implicit rules has decided which one to use
+  // for the target, as it could be made from something else just as well.
+  void WarnAmbiguousRules(Symbol output, const Rule& used) {
+    const ImplicitRuleTarget used_target = {&used, used.output_patterns[0], 0};
+    const size_t pattern_size = used_target.pattern.str().size();
+
+    std::vector<ImplicitRuleTarget> others = LookupImplicitRules(output);
+    if (const auto* srules = LookupSuffixRules(output)) {
+      for (const std::shared_ptr<Rule>& r : *srules)
+        others.push_back({r.get(), r->output_patterns[0], 0});
+    }
+    if (others.size() < 2)
+      return;
+
+    const std::vector<Symbol> used_inputs = GetAllInputs(used_target, output);
+    const std::set<Symbol> used_set(used_inputs.begin(), used_inputs.end());
+    bool is_first = true;
+    for (const ImplicitRuleTarget& other : others) {
+      const Rule& rule = *other.rule;
+      if (other.pattern.str().size() != pattern_size || rule.cmds.empty() ||
+          (rule.is_builtin && !used.is_builtin))
+        continue;
+      const std::vector<Symbol> inputs = GetAllInputs(other, output);
+      // It's the same rule, or a suffix rule replaced by the other one, like in
+      // IsReplacedBy().
+      if (inputs == used_inputs &&
+          (rule.cmds == used.cmds || rule.is_suffix_rule))
+        continue;
+      // It's a fallback if it needs only some of the prerequisites.
+      const std::set<Symbol> input_set(inputs.begin(), inputs.end());
+      if (input_set.size() < used_set.size() &&
+          std::includes(used_set.begin(), used_set.end(), input_set.begin(),
+                        input_set.end()))
+        continue;
+      if (!std::all_of(inputs.begin(), inputs.end(),
+                       [this](Symbol input) { return Exists(input); }))
+        continue;
+
+      if (is_first) {
+        WARN_LOC(used.loc,
+                 "warning: more than one implicit rule fits `%s', using this "
+                 "one (from: %s)",
+                 output.c_str(), JoinSymbols(used_inputs, " ").c_str());
+        is_first = false;
+      }
+      WARN_LOC(rule.loc,
+               "warning: ignoring this other rule for `%s' (from: %s)",
+               output.c_str(), JoinSymbols(inputs, " ").c_str());
+    }
   }
 
   // Finds the pattern rules matching the target, in the order of preference:
@@ -1104,6 +1168,9 @@ class DepBuilder {
         return n;
       }
     }
+
+    if (pattern_rule && g_flags.enable_kati_warnings)
+      WarnAmbiguousRules(output, *pattern_rule);
 
     if (rule_merger)
       rule_merger->FillDepNode(output, pattern_rule.get(), n);

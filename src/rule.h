@@ -52,6 +52,7 @@ class Rule {
   std::vector<Symbol> validations;
   bool is_double_colon;
   bool is_suffix_rule;
+  bool is_builtin;
   std::vector<Value*> cmds;
   Loc loc;
   int cmd_lineno;

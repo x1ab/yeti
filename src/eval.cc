@@ -609,6 +609,7 @@ void Evaluator::EvalRule(const RuleStmt* stmt) {
   Rule* rule = new Rule();
   rule->loc = loc_;
   rule->is_double_colon = is_double_colon;
+  rule->is_builtin = is_bootstrap_;
   if (is_pattern_rule) {
     rule->output_patterns.swap(targets);
   } else {
