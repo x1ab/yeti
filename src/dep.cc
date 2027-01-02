@@ -786,10 +786,13 @@ class DepBuilder {
           continue;
         }
         std::vector<Symbol> inputs;
-        for (Symbol input : (*iter)->inputs) {
-          std::string buf;
-          pat.AppendSubst(output.str(), input.str(), &buf);
-          inputs.push_back(Intern(buf));
+        for (const auto* patterns :
+             {&(*iter)->inputs, &(*iter)->order_only_inputs}) {
+          for (Symbol input : *patterns) {
+            std::string buf;
+            pat.AppendSubst(output.str(), input.str(), &buf);
+            inputs.push_back(Intern(buf));
+          }
         }
         if (AreInputsAvailable(output, *iter, inputs, chaining)) {
           match->pattern_rule = *iter;
