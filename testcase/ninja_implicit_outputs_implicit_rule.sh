@@ -45,13 +45,13 @@ chain3.y: .KATI_IMPLICIT_OUTPUTS = chain3.side
 %.y:
 	touch $@ $*.side
 
-# The last rule is used only because of an implicit output of a later target,
+# The first rule is used only because of an implicit output of a later target,
 # so the other variables must also be from that one.
 better.w: .KATI_IMPLICIT_OUTPUTS = $<.extra
 z.y: .KATI_IMPLICIT_OUTPUTS = z.side
-%.w: fallback
-	touch $@ $<.extra
 %.w: z.side
+	touch $@ $<.extra
+%.w: fallback
 	touch $@ $<.extra
 fallback:
 	touch $@
@@ -70,9 +70,9 @@ use_linked: linked.exe linked.obj.map
 stale.v: .KATI_IMPLICIT_OUTPUTS = stale.v.side
 %.v: %.u
 	touch $@ $@.side
-%.u: fallback
-	touch $@
 %.u: z.side
+	touch $@
+%.u: fallback
 	touch $@
 
 # Nothing can build it, so this has no effect.
